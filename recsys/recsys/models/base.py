@@ -92,11 +92,16 @@ class BaseRecommender(ABC):
             if candidate_movie_ids is not None
             else self._catalog_movie_ids
         )
-        scored = [
-            (mid, float(self.predict_score(user_id, mid)))
-            for mid in candidates
-            if mid not in excluded
-        ]
+        scored: list[tuple[int, float]] = []
+        for mid in candidates:
+            if mid in excluded:
+                continue
+            score = float(self.predict_score(user_id, mid))
+            if not math.isfinite(score):
+                raise ValueError(
+                    f"{self.__class__.__name__}.predict_score({user_id}, {mid}) returned non-finite score {score!r}."
+                )
+            scored.append((mid, score))
         scored.sort(key=lambda item: (-item[1], item[0]))
         return scored[:k]
 

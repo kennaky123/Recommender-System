@@ -76,3 +76,15 @@ def test_base_recommender_enforces_fit_guard_exclusion_and_deterministic_tie_bre
         (20, 4.5),
         (40, 2.0),
     ]
+
+
+def test_recommend_top_k_rejects_non_finite_candidate_scores():
+    model = _StubRecommender({10: 4.0})
+    movies = pd.DataFrame([{"id": 10}, {"id": 20}])
+    model.fit(pd.DataFrame(columns=["user_id", "movie_id", "rating"]), movies)
+    model.predict_score = lambda user_id, movie_id: (  # type: ignore[method-assign]
+        float("nan") if movie_id == 20 else 4.0
+    )
+
+    with pytest.raises(ValueError, match="finite"):
+        model.recommend_top_k(user_id=1, k=2)

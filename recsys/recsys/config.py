@@ -174,27 +174,30 @@ def load_config(
                             source[key] = value
         source.update(os.environ)
 
-    database_url = source.get("DATABASE_URL") or DEFAULT_DATABASE_URL
+    database_url = source.get("DATABASE_URL", "").strip() or DEFAULT_DATABASE_URL
     # Preserve explicit empty INTERNAL_API_TOKEN="" as disabled (matches server config).
     internal_api_token = (
-        source["INTERNAL_API_TOKEN"]
+        source["INTERNAL_API_TOKEN"].strip()
         if "INTERNAL_API_TOKEN" in source
         else DEFAULT_INTERNAL_API_TOKEN
     )
-    port = source.get("PORT") or "5050"
+    port = source.get("PORT", "").strip() or "5050"
     cache_invalidate_url = (
-        source.get("RECSYS_INVALIDATE_URL")
+        source.get("RECSYS_INVALIDATE_URL", "").strip()
         or f"http://localhost:{port}/api/internal/cache/invalidate"
     )
-    seed = int(source["RECSYS_SEED"]) if "RECSYS_SEED" in source else 42
+    seed_raw = source.get("RECSYS_SEED", "").strip()
+    seed = int(seed_raw) if seed_raw else 42
+    csv_dir_raw = source.get("RECSYS_CSV_DIR", "").strip()
     default_csv_dir = (
-        Path(source["RECSYS_CSV_DIR"])
-        if source.get("RECSYS_CSV_DIR")
+        Path(csv_dir_raw)
+        if csv_dir_raw
         else REPO_ROOT / "server" / "data" / "ml-latest-small"
     )
+    reports_dir_raw = source.get("RECSYS_REPORTS_DIR", "").strip()
     reports_dir = (
-        Path(source["RECSYS_REPORTS_DIR"])
-        if source.get("RECSYS_REPORTS_DIR")
+        Path(reports_dir_raw)
+        if reports_dir_raw
         else REPO_ROOT / "recsys" / "reports"
     )
 

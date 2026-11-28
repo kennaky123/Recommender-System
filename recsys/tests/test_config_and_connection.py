@@ -158,3 +158,53 @@ def test_db_connection_closes_cleanly_and_wraps_operational_error_without_leakin
     assert "my_top_secret" not in msg
     assert "--offline-csv" in msg
     assert "npm run db:up" in msg
+
+
+def test_load_config_handles_empty_seed_and_trims_whitespace_env_values():
+    cfg = load_config(
+        env={
+            "DATABASE_URL": "   ",
+            "INTERNAL_API_TOKEN": "   ",
+            "PORT": " 5055 ",
+            "RECSYS_SEED": "",
+        },
+        load_dotenv_files=False,
+    )
+    assert cfg.database_url == "postgresql://spacex:spacex_secret@localhost:5433/spacex_vod"
+    assert cfg.internal_api_token == ""
+    assert cfg.cache_invalidate_url == "http://localhost:5055/api/internal/cache/invalidate"
+    assert cfg.seed == 42
+
+
+def test_redact_database_url_handles_dsn_bad_port_and_percent_encoded_secrets(
+    monkeypatch,
+):
+    dsn = "host=localhost port=5433 user=spacex password=my_dsn_secret dbname=spacex_vod"
+    redacted_dsn = redact_database_url(dsn)
+    assert "my_dsn_secret" not in redacted_dsn
+    assert "password=***" in redacted_dsn
+
+    quoted_dsn = "host=localhost password='my secret pw' dbname=spacex_vod"
+    redacted_quoted = redact_database_url(quoted_dsn)
+    assert "my secret pw" not in redacted_quoted
+    assert "password='***'" in redacted_quoted
+
+    bad_port_uri = "postgresql://spacex:top_secret_pw@localhost:badport/spacex_vod"
+    redacted_bad_port = redact_database_url(bad_port_uri)
+    assert "top_secret_pw" not in redacted_bad_port
+    assert "***" in redacted_bad_port
+
+    def fail_with_decoded_pw(url, connect_timeout=5):
+        raise psycopg.InterfaceError("auth failed for password p@ss and my_dsn_secret")
+
+    monkeypatch.setattr(psycopg, "connect", fail_with_decoded_pw)
+    with pytest.raises(DatabaseConnectionError) as exc_uri:
+        with db_connection("postgresql://spacex:p%40ss@localhost:5433/spacex_vod"):
+            pass
+    assert "p%40ss" not in str(exc_uri.value)
+    assert "p@ss" not in str(exc_uri.value)
+
+    with pytest.raises(DatabaseConnectionError) as exc_dsn:
+        with db_connection(dsn):
+            pass
+    assert "my_dsn_secret" not in str(exc_dsn.value)
