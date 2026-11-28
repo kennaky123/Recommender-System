@@ -112,3 +112,49 @@ def test_load_config_reads_env_overrides_and_preserves_explicit_empty_internal_t
         cfg.get_model_hyperparams("unknown_model")
     with pytest.raises(ValidationError):
         RecSysConfig(seed=-1)
+
+
+import psycopg
+from recsys.db.connection import (
+    DatabaseConnectionError,
+    db_connection,
+    redact_database_url,
+)
+
+
+def test_redact_database_url_hides_password_and_preserves_host_port_db():
+    redacted = redact_database_url(
+        "postgresql://spacex:super_secret_pw@localhost:5433/spacex_vod"
+    )
+    assert "super_secret_pw" not in redacted
+    assert redacted == "postgresql://spacex:***@localhost:5433/spacex_vod"
+    assert redact_database_url("postgresql://localhost:5433/spacex_vod") == (
+        "postgresql://localhost:5433/spacex_vod"
+    )
+
+
+def test_db_connection_closes_cleanly_and_wraps_operational_error_without_leaking_password(
+    monkeypatch,
+):
+    closed = {"value": False}
+
+    class DummyConn:
+        def close(self):
+            closed["value"] = True
+
+    monkeypatch.setattr(psycopg, "connect", lambda url, connect_timeout=5: DummyConn())
+    with db_connection("postgresql://spacex:pw@localhost:5433/spacex_vod") as conn:
+        assert isinstance(conn, DummyConn)
+    assert closed["value"] is True
+
+    def fail_connect(url, connect_timeout=5):
+        raise psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(psycopg, "connect", fail_connect)
+    with pytest.raises(DatabaseConnectionError) as exc_info:
+        with db_connection("postgresql://spacex:my_top_secret@localhost:5433/spacex_vod"):
+            pass
+    msg = str(exc_info.value)
+    assert "my_top_secret" not in msg
+    assert "--offline-csv" in msg
+    assert "npm run db:up" in msg
