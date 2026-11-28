@@ -18,3 +18,12 @@ npm-debug.log*
 Thumbs.db
 
 server/data/
+
+# Python / RecSys offline plane
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+recsys/reports/*.png
+recsys/reports/*.csv
