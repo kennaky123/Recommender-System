@@ -151,3 +151,57 @@ def test_user_knn_exact_intersection_pearson_shrinkage_case_amp_and_mean_equal_r
 
     cfg = load_config(env={}, load_dotenv_files=False)
     assert uknn.get_hyperparams() == cfg.get_model_hyperparams("user_knn")
+
+
+from recsys.models.item_knn import ItemKnnAdjustedCosineRecommender
+
+
+def test_item_knn_exact_adjusted_cosine_intersection_and_baseline_offset_prediction():
+    ratings = pd.DataFrame([
+        # User 1 (mean=4.0), User 2 (mean=3.0), User 3 (mean=3.0) co-rate movies 1 & 2
+        {"user_id": 1, "movie_id": 1, "rating": 5.0},
+        {"user_id": 1, "movie_id": 2, "rating": 4.5},
+        {"user_id": 1, "movie_id": 3, "rating": 2.5},
+        {"user_id": 2, "movie_id": 1, "rating": 4.0},
+        {"user_id": 2, "movie_id": 2, "rating": 3.5},
+        {"user_id": 2, "movie_id": 3, "rating": 1.5},
+        {"user_id": 3, "movie_id": 1, "rating": 2.0},
+        {"user_id": 3, "movie_id": 2, "rating": 2.0},
+        {"user_id": 3, "movie_id": 3, "rating": 5.0},
+        # User 4 (mean=3.0) rates movie 1 & movie 4 (outside intersection U_{1,2})
+        {"user_id": 4, "movie_id": 1, "rating": 1.0},
+        {"user_id": 4, "movie_id": 4, "rating": 5.0},
+    ])
+    movies = pd.DataFrame([{"id": mid} for mid in range(1, 5)])
+
+    iknn = ItemKnnAdjustedCosineRecommender(
+        beta_i=10.0, min_co_ratings=3, top_k=50
+    ).fit(ratings, movies)
+
+    d1 = [5.0 - 4.0, 4.0 - 3.0, 2.0 - 3.0]
+    d2 = [4.5 - 4.0, 3.5 - 3.0, 2.0 - 3.0]
+    adjcos = sum(a * b for a, b in zip(d1, d2)) / math.sqrt(
+        sum(a * a for a in d1) * sum(b * b for b in d2)
+    )
+    expected_sim = (3.0 / (3.0 + 10.0)) * adjcos
+
+    nbrs_m1 = iknn.item_neighbors[1]
+    assert any(
+        nid == 2 and cnt == 3 and math.isclose(sim, expected_sim, abs_tol=1e-9)
+        for nid, sim, cnt in nbrs_m1
+    )
+
+    # User 4 rated movie 1=1.0 and movie 4=5.0 (movie 4 has <3 ratings -> not a neighbor of movie 2)
+    b_4_2 = iknn.baseline.predict_raw(4, 2)
+    b_4_1 = iknn.baseline.predict_raw(4, 1)
+    expected_pred = max(0.5, min(5.0, b_4_2 + (1.0 - b_4_1)))
+    assert math.isclose(iknn.predict_score(4, 2), expected_pred, abs_tol=1e-9)
+
+    # Movie 4 has fewer than min_co_ratings -> 0 neighbors, falls back to baseline
+    assert len(iknn.item_neighbors.get(4, [])) == 0
+    assert math.isclose(
+        iknn.predict_score(1, 4), iknn.baseline.predict_score(1, 4), abs_tol=1e-9
+    )
+
+    cfg = load_config(env={}, load_dotenv_files=False)
+    assert iknn.get_hyperparams() == cfg.get_model_hyperparams("item_knn")
