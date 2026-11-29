@@ -1,0 +1,261 @@
+from datetime import datetime, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from recsys.db.artifact_writer import (
+    MODEL_TYPES,
+    ArtifactWriter,
+    execute_blue_green_swap,
+    generate_version_tag,
+)
+from recsys.models import (
+    BaselineBiasRecommender,
+    FunkSvdBiasRecommender,
+    GlobalMeanRecommender,
+    ItemKnnAdjustedCosineRecommender,
+    TfidfContentRecommender,
+    UserKnnPearsonRecommender,
+    WeightedSlopeOneRecommender,
+)
+
+
+class FakeCopy:
+    def __init__(self, statement: str) -> None:
+        self.statement = statement
+        self.rows: list[tuple] = []
+
+    def write_row(self, row: tuple) -> None:
+        self.rows.append(tuple(row))
+
+    def __enter__(self) -> "FakeCopy":
+        return self
+
+    def __exit__(self, *args) -> bool:
+        return False
+
+
+class FakeCursor:
+    def __init__(self, *, fail_on_swap: bool = False, fail_on_copy: bool = False) -> None:
+        self.queries: list[tuple[str, object]] = []
+        self.copies: list[FakeCopy] = []
+        self.fail_on_swap = fail_on_swap
+        self.fail_on_copy = fail_on_copy
+        self._next_id = 42
+
+    def execute(self, sql: str, params=None) -> None:
+        self.queries.append((sql.strip(), params))
+        if self.fail_on_swap and "SET is_active = TRUE" in sql:
+            raise RuntimeError("simulated db error")
+
+    def copy(self, statement: str) -> FakeCopy:
+        if self.fail_on_copy:
+            raise RuntimeError("simulated copy error")
+        cp = FakeCopy(statement.strip())
+        self.copies.append(cp)
+        return cp
+
+    def fetchone(self):
+        return (self._next_id,)
+
+    def __enter__(self) -> "FakeCursor":
+        return self
+
+    def __exit__(self, *args) -> bool:
+        return False
+
+
+class FakeConn:
+    def __init__(self, *, fail_on_swap: bool = False, fail_on_copy: bool = False) -> None:
+        self.cur = FakeCursor(fail_on_swap=fail_on_swap, fail_on_copy=fail_on_copy)
+        self.committed = False
+        self.rolled_back = False
+
+    def cursor(self) -> FakeCursor:
+        return self.cur
+
+    def commit(self) -> None:
+        self.committed = True
+
+    def rollback(self) -> None:
+        self.rolled_back = True
+
+
+def _sample_dataset() -> tuple[pd.DataFrame, pd.DataFrame]:
+    movies = pd.DataFrame([
+        {"id": 1, "title": "Interstellar", "genres": ["Sci-Fi", "Drama"], "tags": ["space"], "synopsis": "Wormhole journey."},
+        {"id": 2, "title": "Arrival", "genres": ["Sci-Fi"], "tags": ["space", "alien"], "synopsis": "Linguist meets aliens."},
+        {"id": 3, "title": "Comedy Night", "genres": ["Comedy"], "tags": ["funny"], "synopsis": "Standup road trip."},
+        {"id": 4, "title": "Unrated Gem", "genres": ["Drama"], "tags": ["indie"], "synopsis": "Quiet coastal tale."},
+    ])
+    ratings = pd.DataFrame([
+        {"user_id": 1, "movie_id": 1, "rating": 5.0},
+        {"user_id": 1, "movie_id": 2, "rating": 4.5},
+        {"user_id": 1, "movie_id": 3, "rating": 2.0},
+        {"user_id": 2, "movie_id": 1, "rating": 4.5},
+        {"user_id": 2, "movie_id": 2, "rating": 4.0},
+        {"user_id": 2, "movie_id": 3, "rating": 1.5},
+        {"user_id": 3, "movie_id": 1, "rating": 4.0},
+        {"user_id": 3, "movie_id": 2, "rating": 3.5},
+        {"user_id": 3, "movie_id": 3, "rating": 2.5},
+    ])
+    return movies, ratings
+
+
+def test_blue_green_swap_deactivates_old_and_activates_new_atomically():
+    conn = FakeConn()
+    vid = execute_blue_green_swap(
+        conn,
+        "funk_svd",
+        "funk_svd-test",
+        {"k": 32},
+        {"ratingCount": 100},
+        1200,
+        lambda cur, mv_id: cur.execute("COPY user_biases_and_factors FROM STDIN", (mv_id,)),
+    )
+    assert vid == 42
+    assert conn.committed and not conn.rolled_back
+    sqls = [q[0] for q in conn.cur.queries]
+    idx_insert = next(i for i, s in enumerate(sqls) if "INSERT INTO model_versions" in s)
+    idx_write = next(i for i, s in enumerate(sqls) if "COPY user_biases_and_factors" in s)
+    idx_deactivate = next(i for i, s in enumerate(sqls) if "UPDATE model_versions" in s and "SET is_active = FALSE" in s)
+    idx_activate = next(i for i, s in enumerate(sqls) if "UPDATE model_versions" in s and "SET is_active = TRUE" in s)
+    assert idx_insert < idx_write < idx_deactivate < idx_activate
+
+
+def test_blue_green_swap_rolls_back_on_error_and_validates_model_type():
+    conn = FakeConn(fail_on_swap=True)
+    with pytest.raises(RuntimeError, match="simulated db error"):
+        execute_blue_green_swap(conn, "funk_svd", "v2", {}, {}, 10, lambda c, v: None)
+    assert conn.rolled_back and not conn.committed
+
+    conn_bad = FakeConn()
+    with pytest.raises(ValueError, match="Unsupported model_type"):
+        execute_blue_green_swap(conn_bad, "invalid_algo", "v1", {}, {}, 10, lambda c, v: None)
+    assert not conn_bad.committed and not conn_bad.cur.queries
+
+
+def test_generate_version_tag_uses_utc_microseconds_and_optional_suffix():
+    t1 = datetime(2026, 11, 29, 11, 20, 0, 123456, tzinfo=timezone.utc)
+    t2 = datetime(2026, 11, 29, 11, 20, 0, 123457, tzinfo=timezone.utc)
+    tag1 = generate_version_tag("funk_svd", now=t1)
+    tag2 = generate_version_tag("funk_svd", now=t2)
+    assert tag1 == "funk_svd-20261129T112000_123456Z"
+    assert tag1 != tag2
+    assert generate_version_tag("tfidf_cb", now=t1, suffix="s42") == "tfidf_cb-20261129T112000_123456Z-s42"
+    assert MODEL_TYPES == ("baseline_bias", "user_knn", "item_knn", "funk_svd", "slope_one", "tfidf_cb")
+
+
+def test_artifact_writer_publishes_all_six_models_with_native_python_types():
+    movies, ratings = _sample_dataset()
+    snapshot = {"userCount": 3, "movieCount": 4, "ratingCount": 9, "maxRatedAt": None, "seed": 42}
+    writer = ArtifactWriter()
+
+    # Unfitted guard
+    with pytest.raises(RuntimeError, match="must be fitted"):
+        writer.publish_baseline_bias(FakeConn(), BaselineBiasRecommender(), dataset_snapshot=snapshot, duration_ms=1)
+
+    baseline = BaselineBiasRecommender().fit(ratings, movies)
+    uknn = UserKnnPearsonRecommender(min_co_ratings=2, top_k=10).fit(ratings, movies, baseline=baseline)
+    iknn = ItemKnnAdjustedCosineRecommender(min_co_ratings=2, top_k=10).fit(ratings, movies, baseline=baseline)
+    svd = FunkSvdBiasRecommender(k=4, epochs=3, val_ratio=0.0, seed=42).fit(ratings, movies)
+    s1 = WeightedSlopeOneRecommender(min_co_ratings=2, top_k=10).fit(ratings, movies, baseline=baseline)
+    cb = TfidfContentRecommender(top_terms=40).fit(ratings, movies)
+
+    # 1. baseline_bias: global_model_stats + user/item biases (NULL factors) + movies unnest update
+    c_base = FakeConn()
+    writer.publish_model(c_base, baseline, dataset_snapshot=snapshot, duration_ms=12)
+    assert c_base.committed
+    assert any("INSERT INTO global_model_stats" in q[0] for q in c_base.cur.queries)
+    assert any("UPDATE movies" in q[0] and "unnest" in q[0] for q in c_base.cur.queries)
+    copy_stmts = [cp.statement for cp in c_base.cur.copies]
+    assert any("COPY user_biases_and_factors" in s for s in copy_stmts)
+    assert any("COPY item_biases_and_factors" in s for s in copy_stmts)
+    user_rows = next(cp.rows for cp in c_base.cur.copies if "user_biases_and_factors" in cp.statement)
+    assert len(user_rows) == 3
+    assert all(row[4] is None and type(row[1]) is int and type(row[2]) is float for row in user_rows)
+
+    # 2. funk_svd: global_model_stats + native list[float] latent_factors (no numpy types)
+    c_svd = FakeConn()
+    writer.publish_model(c_svd, svd, dataset_snapshot=snapshot, duration_ms=25)
+    assert c_svd.committed
+    svd_u_rows = next(cp.rows for cp in c_svd.cur.copies if "user_biases_and_factors" in cp.statement)
+    svd_i_rows = next(cp.rows for cp in c_svd.cur.copies if "item_biases_and_factors" in cp.statement)
+    assert len(svd_u_rows) == 3 and len(svd_i_rows) == 3
+    for row in svd_u_rows + svd_i_rows:
+        assert isinstance(row[4], list) and len(row[4]) == 4
+        assert all(type(v) is float for v in row[4])
+
+    # 3. user_knn: user_similarities with 1-based rank_order and no self-edges
+    c_uknn = FakeConn()
+    writer.publish_model(c_uknn, uknn, dataset_snapshot=snapshot, duration_ms=10)
+    u_sim_rows = next(cp.rows for cp in c_uknn.cur.copies if "user_similarities" in cp.statement)
+    assert len(u_sim_rows) > 0
+    assert all(row[1] != row[2] and row[5] >= 1 and type(row[3]) is float for row in u_sim_rows)
+
+    # 4. item_knn: item_similarities with slope_one_dev=None
+    c_iknn = FakeConn()
+    writer.publish_model(c_iknn, iknn, dataset_snapshot=snapshot, duration_ms=10)
+    i_sim_rows = next(cp.rows for cp in c_iknn.cur.copies if "item_similarities" in cp.statement)
+    assert len(i_sim_rows) > 0
+    assert all(row[1] != row[2] and row[5] is None and row[6] >= 1 for row in i_sim_rows)
+
+    # 5. slope_one: item_similarities with NOT NULL similarity_score=0.0 and float slope_one_dev
+    c_s1 = FakeConn()
+    writer.publish_model(c_s1, s1, dataset_snapshot=snapshot, duration_ms=10)
+    s1_rows = next(cp.rows for cp in c_s1.cur.copies if "item_similarities" in cp.statement)
+    assert len(s1_rows) > 0
+    assert all(row[1] != row[2] and row[3] == 0.0 and type(row[5]) is float and row[6] >= 1 for row in s1_rows)
+
+    # 6. tfidf_cb: movie_tfidf_terms + movies.tfidf_norm unnest update
+    c_cb = FakeConn()
+    writer.publish_model(c_cb, cb, dataset_snapshot=snapshot, duration_ms=15)
+    tfidf_rows = next(cp.rows for cp in c_cb.cur.copies if "movie_tfidf_terms" in cp.statement)
+    assert len(tfidf_rows) > 0
+    assert all(row[4] in {"synopsis", "genre", "tag", "title"} and type(row[3]) is float for row in tfidf_rows)
+    assert any("UPDATE movies" in q[0] and "tfidf_norm" in q[0] for q in c_cb.cur.queries)
+
+
+def test_artifact_writer_rejects_copy_failure_self_edges_non_finite_invalid_source_and_unknown_model():
+    movies, ratings = _sample_dataset()
+    snapshot = {"userCount": 3, "movieCount": 4, "ratingCount": 9, "maxRatedAt": None, "seed": 42}
+    writer = ArtifactWriter()
+
+    baseline = BaselineBiasRecommender().fit(ratings, movies)
+    c_copy_fail = FakeConn(fail_on_copy=True)
+    with pytest.raises(RuntimeError, match="simulated copy error"):
+        writer.publish_baseline_bias(c_copy_fail, baseline, dataset_snapshot=snapshot, duration_ms=5)
+    assert c_copy_fail.rolled_back and not c_copy_fail.committed
+
+    uknn = UserKnnPearsonRecommender(min_co_ratings=2, top_k=10).fit(ratings, movies, baseline=baseline)
+    uknn.user_neighbors[1] = [(1, 0.9, 3)]
+    c_self_u = FakeConn()
+    with pytest.raises(ValueError, match="Self-edge"):
+        writer.publish_user_knn(c_self_u, uknn, dataset_snapshot=snapshot, duration_ms=5)
+    assert c_self_u.rolled_back and not c_self_u.committed
+
+    iknn = ItemKnnAdjustedCosineRecommender(min_co_ratings=2, top_k=10).fit(ratings, movies, baseline=baseline)
+    iknn.item_neighbors[1] = [(1, 0.9, 3)]
+    c_self_i = FakeConn()
+    with pytest.raises(ValueError, match="Self-edge"):
+        writer.publish_item_knn(c_self_i, iknn, dataset_snapshot=snapshot, duration_ms=5)
+    assert c_self_i.rolled_back and not c_self_i.committed
+
+    svd = FunkSvdBiasRecommender(k=4, epochs=2, val_ratio=0.0, seed=42).fit(ratings, movies)
+    svd.user_factors[1] = np.array([0.1, np.nan, 0.2, 0.3], dtype=np.float32)
+    c_nan = FakeConn()
+    with pytest.raises(ValueError, match="finite"):
+        writer.publish_funk_svd(c_nan, svd, dataset_snapshot=snapshot, duration_ms=5)
+    assert c_nan.rolled_back and not c_nan.committed
+
+    cb = TfidfContentRecommender(top_terms=40).fit(ratings, movies)
+    cb.movie_terms[1] = [("space", 0.5, "invalid_field")]
+    c_sf = FakeConn()
+    with pytest.raises(ValueError, match="source_field"):
+        writer.publish_tfidf_cb(c_sf, cb, dataset_snapshot=snapshot, duration_ms=5)
+    assert c_sf.rolled_back and not c_sf.committed
+
+    gm = GlobalMeanRecommender().fit(ratings, movies)
+    with pytest.raises(TypeError, match="Unsupported recommender"):
+        writer.publish_model(FakeConn(), gm, dataset_snapshot=snapshot, duration_ms=5)

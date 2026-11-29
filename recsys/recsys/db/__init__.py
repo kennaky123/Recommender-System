@@ -1,5 +1,12 @@
-"""Database connection and dataset loading helpers for the offline RecSys plane."""
+"""Database connection, dataset loading, and Domain B artifact publishing helpers."""
 
+from recsys.db.artifact_writer import (
+    MODEL_TYPES,
+    VALID_TFIDF_SOURCE_FIELDS,
+    ArtifactWriter,
+    execute_blue_green_swap,
+    generate_version_tag,
+)
 from recsys.db.connection import (
     DatabaseConnectionError,
     db_connection,
@@ -14,10 +21,15 @@ from recsys.db.loader import (
 )
 
 __all__ = [
+    "ArtifactWriter",
     "DatabaseConnectionError",
     "DatasetBundle",
+    "MODEL_TYPES",
+    "VALID_TFIDF_SOURCE_FIELDS",
     "db_connection",
+    "execute_blue_green_swap",
     "filter_real_records",
+    "generate_version_tag",
     "get_connection",
     "load_dataset_from_csv",
     "load_dataset_from_db",
