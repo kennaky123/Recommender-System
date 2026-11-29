@@ -96,3 +96,58 @@ def test_baseline_bias_deduplicates_pairs_handles_empty_ratings_and_fit_guard():
     assert bb_dup.total_ratings == 1
     assert bb_dup.global_mean == 5.0
     assert bb_dup.user_counts[1] == 1
+
+
+from recsys.models.user_knn import UserKnnPearsonRecommender
+
+
+def test_user_knn_exact_intersection_pearson_shrinkage_case_amp_and_mean_equal_rating():
+    ratings = pd.DataFrame([
+        # User 1: mean = 3.5; movie 5 is outside intersection with User 2
+        {"user_id": 1, "movie_id": 1, "rating": 5.0},
+        {"user_id": 1, "movie_id": 2, "rating": 3.0},
+        {"user_id": 1, "movie_id": 3, "rating": 1.0},
+        {"user_id": 1, "movie_id": 5, "rating": 5.0},
+        # User 2: mean = 3.0; movie 2 equals mean (centered=0.0) and movies 4,6 are outside intersection
+        {"user_id": 2, "movie_id": 1, "rating": 4.5},
+        {"user_id": 2, "movie_id": 2, "rating": 3.0},
+        {"user_id": 2, "movie_id": 3, "rating": 1.5},
+        {"user_id": 2, "movie_id": 4, "rating": 5.0},
+        {"user_id": 2, "movie_id": 6, "rating": 1.0},
+        # User 3: negative correlation with User 1 -> must be excluded
+        {"user_id": 3, "movie_id": 1, "rating": 1.0},
+        {"user_id": 3, "movie_id": 2, "rating": 3.0},
+        {"user_id": 3, "movie_id": 3, "rating": 5.0},
+        # User 4: zero variance -> 0 Pearson neighbors, fallback to baseline
+        {"user_id": 4, "movie_id": 1, "rating": 3.0},
+        {"user_id": 4, "movie_id": 2, "rating": 3.0},
+        {"user_id": 4, "movie_id": 3, "rating": 3.0},
+    ])
+    movies = pd.DataFrame([{"id": mid} for mid in range(1, 7)])
+
+    uknn = UserKnnPearsonRecommender(
+        beta_u=15.0, rho=2.5, min_co_ratings=3, top_k=50
+    ).fit(ratings, movies)
+
+    d1 = [5.0 - 3.5, 3.0 - 3.5, 1.0 - 3.5]
+    d2 = [4.5 - 3.0, 3.0 - 3.0, 1.5 - 3.0]
+    pearson = sum(a * b for a, b in zip(d1, d2)) / math.sqrt(
+        sum(a * a for a in d1) * sum(b * b for b in d2)
+    )
+    expected_sim = (3.0 / (3.0 + 15.0)) * (pearson ** 2.5)
+
+    nbrs_u1 = uknn.user_neighbors[1]
+    assert len(nbrs_u1) == 1
+    assert nbrs_u1[0][0] == 2
+    assert nbrs_u1[0][2] == 3
+    assert math.isclose(nbrs_u1[0][1], expected_sim, abs_tol=1e-9)
+
+    # Single positive neighbor User 2 rated movie 4 = 5.0 (mean 3.0) -> 3.5 + (5.0 - 3.0) = 5.0
+    assert math.isclose(uknn.predict_score(1, 4), 5.0, abs_tol=1e-9)
+    assert len(uknn.user_neighbors.get(4, [])) == 0
+    assert math.isclose(
+        uknn.predict_score(4, 4), uknn.baseline.predict_score(4, 4), abs_tol=1e-9
+    )
+
+    cfg = load_config(env={}, load_dotenv_files=False)
+    assert uknn.get_hyperparams() == cfg.get_model_hyperparams("user_knn")
