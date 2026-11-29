@@ -244,3 +244,112 @@ def test_weighted_slope_one_exact_dev_sign_and_weighted_prediction():
 
     cfg = load_config(env={}, load_dotenv_files=False)
     assert s1.get_hyperparams() == cfg.get_model_hyperparams("slope_one")
+
+
+import time
+from pathlib import Path
+from recsys.db.loader import load_dataset_from_csv
+
+
+def test_cf_models_avoid_nan_to_zero_and_handle_zero_variance_users():
+    ratings = pd.DataFrame([
+        {"user_id": 1, "movie_id": 1, "rating": 5.0},
+        {"user_id": 1, "movie_id": 2, "rating": 4.0},
+        {"user_id": 1, "movie_id": 3, "rating": 2.0},
+        {"user_id": 2, "movie_id": 1, "rating": 4.5},
+        {"user_id": 2, "movie_id": 2, "rating": 3.5},
+        {"user_id": 2, "movie_id": 3, "rating": 1.5},
+        {"user_id": 2, "movie_id": 4, "rating": 5.0},
+        {"user_id": 3, "movie_id": 1, "rating": 3.0},
+        {"user_id": 3, "movie_id": 2, "rating": 3.0},
+        {"user_id": 3, "movie_id": 3, "rating": 3.0},
+    ])
+    movies = pd.DataFrame([{"id": i} for i in [1, 2, 3, 4]])
+    for cls in (
+        BaselineBiasRecommender,
+        UserKnnPearsonRecommender,
+        ItemKnnAdjustedCosineRecommender,
+        WeightedSlopeOneRecommender,
+    ):
+        model = cls()
+        model.fit(ratings, movies)
+        pred = model.predict_score(1, 4)
+        pred_zv = model.predict_score(3, 4)
+        assert not math.isnan(pred) and 0.5 <= pred <= 5.0
+        assert not math.isnan(pred_zv) and 0.5 <= pred_zv <= 5.0
+
+    uknn = UserKnnPearsonRecommender().fit(ratings, movies)
+    assert len(uknn.user_neighbors.get(3, [])) == 0
+    assert any(
+        nbr_id == 2 and sim > 0
+        for nbr_id, sim, cnt in uknn.user_neighbors[1]
+        if cnt == 3
+    )
+
+
+def test_models_package_reexports_and_db_artifact_invariants():
+    from recsys.models import (
+        BaselineBiasRecommender as PkgBaseline,
+        GlobalMeanRecommender as PkgGlobalMean,
+        ItemKnnAdjustedCosineRecommender as PkgItemKnn,
+        UserKnnPearsonRecommender as PkgUserKnn,
+        WeightedSlopeOneRecommender as PkgSlopeOne,
+    )
+
+    cfg = load_config(env={}, load_dotenv_files=False)
+    assert PkgGlobalMean().model_type == "global_mean"
+    bb = PkgBaseline.from_config(cfg.baseline_bias)
+    uknn = PkgUserKnn.from_config(cfg.user_knn)
+    iknn = PkgItemKnn.from_config(cfg.item_knn)
+    s1 = PkgSlopeOne.from_config(cfg.slope_one)
+
+    assert bb.get_hyperparams() == cfg.get_model_hyperparams("baseline_bias")
+    assert uknn.get_hyperparams() == cfg.get_model_hyperparams("user_knn")
+    assert iknn.get_hyperparams() == cfg.get_model_hyperparams("item_knn")
+    assert s1.get_hyperparams() == cfg.get_model_hyperparams("slope_one")
+
+
+def test_cf_models_smoke_real_movielens_100k_under_budget():
+    ml_dir = Path(__file__).resolve().parents[2] / "server" / "data" / "ml-latest-small"
+    if not (ml_dir / "movies.csv").exists():
+        pytest.skip("ml-latest-small CSV not present locally")
+
+    bundle = load_dataset_from_csv(ml_dir)
+    cfg = load_config(env={}, load_dotenv_files=False)
+
+    t0 = time.perf_counter()
+    bb = BaselineBiasRecommender.from_config(cfg.baseline_bias).fit(
+        bundle.ratings_df, bundle.movies_df
+    )
+    uknn = UserKnnPearsonRecommender.from_config(cfg.user_knn).fit(
+        bundle.ratings_df, bundle.movies_df, baseline=bb
+    )
+    iknn = ItemKnnAdjustedCosineRecommender.from_config(cfg.item_knn).fit(
+        bundle.ratings_df, bundle.movies_df, baseline=bb
+    )
+    s1 = WeightedSlopeOneRecommender.from_config(cfg.slope_one).fit(
+        bundle.ratings_df, bundle.movies_df, baseline=bb
+    )
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 20.0
+
+    assert len(uknn.user_neighbors) > 0
+    assert len(iknn.item_neighbors) > 0
+    assert len(s1.pair_devs) > 0
+
+    for uid, nbrs in uknn.user_neighbors.items():
+        assert len(nbrs) <= 50
+        assert all(nid != uid and sim > 0.0 and cnt >= 3 for nid, sim, cnt in nbrs)
+
+    for mid, nbrs in iknn.item_neighbors.items():
+        assert len(nbrs) <= 50
+        assert all(nid != mid and sim > 0.0 and cnt >= 3 for nid, sim, cnt in nbrs)
+
+    for mid, devs in s1.pair_devs.items():
+        assert len(devs) <= 50
+        assert all(nid != mid and math.isfinite(dev) and cnt >= 2 for nid, dev, cnt in devs)
+
+    top10 = iknn.recommend_top_k(user_id=1, k=10)
+    assert len(top10) == 10
+    assert len({mid for mid, _ in top10}) == 10
+    assert all(0.5 <= score <= 5.0 for _, score in top10)
