@@ -14,6 +14,7 @@ from recsys.db.artifact_writer import (
     execute_blue_green_swap,
     generate_version_tag,
 )
+from recsys.db.connection import DatabaseConnectionError, db_connection
 from recsys.db.loader import DatasetBundle
 from recsys.models import (
     BaselineBiasRecommender,
@@ -396,3 +397,25 @@ def test_train_cli_parser_and_offline_csv_dry_run(tmp_path):
 
     rc = train_main(["--models", "baseline_bias,funk_svd,tfidf_cb", "--seed", "42", "--offline-csv", "--csv-dir", str(tmp_path)])
     assert rc == 0
+
+
+def test_live_db_active_model_versions_contract_when_populated():
+    try:
+        with db_connection(connect_timeout=2) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT model_type, COUNT(*) FROM model_versions "
+                    "WHERE is_active = TRUE GROUP BY model_type"
+                )
+                active_counts = dict(cur.fetchall())
+                if not active_counts:
+                    pytest.skip("Domain B has no active models yet (run python -m recsys.train first)")
+                for mt in MODEL_TYPES:
+                    assert active_counts.get(mt) == 1, f"Expected 1 active row for {mt}"
+
+                cur.execute(
+                    "SELECT COUNT(*) FROM movies WHERE bayesian_avg > 0 AND tfidf_norm > 0"
+                )
+                assert int(cur.fetchone()[0]) > 0
+    except DatabaseConnectionError:
+        pytest.skip("PostgreSQL is not running locally")
