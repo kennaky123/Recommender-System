@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import logging
-import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
+import logging
 from pathlib import Path
+import time
 from typing import Any
 
 from recsys.cli import (
@@ -112,15 +114,22 @@ def train_and_publish_models(
     model_types: Sequence[str] | str,
     seed: int | None = None,
     conn: Any | None = None,
+    conn_factory: Callable[[], AbstractContextManager[Any]] | None = None,
+    max_workers: int = 1,
     writer: ArtifactWriter | None = None,
 ) -> TrainRunReport:
     """Fit selected models and optionally publish them to Domain B via Blue-Green swap."""
+    if conn is not None and conn_factory is not None:
+        raise ValueError("conn and conn_factory are mutually exclusive; pass only one.")
+    if isinstance(max_workers, bool) or max_workers < 1:
+        raise ValueError(f"max_workers must be an integer >= 1, got {max_workers!r}.")
+
     run_start = time.perf_counter()
     selected = parse_models_arg(model_types)
     effective_seed = cfg.seed if seed is None else int(seed)
     snapshot = bundle.snapshot_metadata(seed=effective_seed)
     active_writer = writer if writer is not None else ArtifactWriter()
-    dry_run = conn is None
+    dry_run = conn is None and conn_factory is None
 
     shared_baseline: BaselineBiasRecommender | None = None
     shared_baseline_fit_ms = 0
@@ -132,10 +141,10 @@ def train_and_publish_models(
         )
         shared_baseline_fit_ms = int(round((time.perf_counter() - t_base) * 1000))
 
-    summaries: list[TrainModelSummary] = []
-    for mt in selected:
+    def _run_one(mt: str) -> TrainModelSummary:
         if mt == "baseline_bias":
-            assert shared_baseline is not None
+            if shared_baseline is None:
+                raise RuntimeError("shared_baseline must be initialized before publishing baseline_bias.")
             model: BaseRecommender = shared_baseline
             fit_ms = shared_baseline_fit_ms
         else:
@@ -164,21 +173,47 @@ def train_and_publish_models(
                 version_tag=version_tag,
             )
             write_ms = int(round((time.perf_counter() - t_write) * 1000))
+        elif conn_factory is not None:
+            version_tag = generate_version_tag(mt)
+            t_write = time.perf_counter()
+            with conn_factory() as worker_conn:
+                version_id = active_writer.publish_model(
+                    worker_conn,
+                    model,
+                    dataset_snapshot=snapshot,
+                    duration_ms=fit_ms,
+                    bayesian_m=cfg.baseline_bias.bayesian_m,
+                    version_tag=version_tag,
+                )
+            write_ms = int(round((time.perf_counter() - t_write) * 1000))
 
-        summaries.append(
-            TrainModelSummary(
-                model_type=mt,
-                version_id=version_id,
-                version_tag=version_tag,
-                fit_ms=fit_ms,
-                write_ms=write_ms,
-                total_ms=fit_ms + write_ms,
-            )
+        return TrainModelSummary(
+            model_type=mt,
+            version_id=version_id,
+            version_tag=version_tag,
+            fit_ms=fit_ms,
+            write_ms=write_ms,
+            total_ms=fit_ms + write_ms,
         )
 
+    results_by_type: dict[str, TrainModelSummary] = {}
+    if conn is not None or max_workers <= 1 or len(selected) <= 1:
+        for mt in selected:
+            results_by_type[mt] = _run_one(mt)
+    else:
+        if "baseline_bias" in selected:
+            results_by_type["baseline_bias"] = _run_one("baseline_bias")
+        remaining = [mt for mt in selected if mt != "baseline_bias"]
+        if remaining:
+            with ThreadPoolExecutor(max_workers=min(max_workers, len(remaining))) as pool:
+                futures = {mt: pool.submit(_run_one, mt) for mt in remaining}
+                for mt, future in futures.items():
+                    results_by_type[mt] = future.result()
+
+    summaries = tuple(results_by_type[mt] for mt in selected)
     total_duration_ms = int(round((time.perf_counter() - run_start) * 1000))
     return TrainRunReport(
-        models=tuple(summaries),
+        models=summaries,
         dataset_snapshot=snapshot,
         total_duration_ms=total_duration_ms,
         dry_run=dry_run,
@@ -228,6 +263,12 @@ def build_train_parser() -> argparse.ArgumentParser:
         "--skip-invalidate",
         action="store_true",
         help="Skip calling POST /api/internal/cache/invalidate after DB publish.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="Max concurrent model fit/publish workers in DB mode (default: 4).",
     )
     parser.add_argument(
         "--verbose",
@@ -284,15 +325,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     else:
         db_url = args.database_url or cfg.database_url
-        with db_connection(db_url) as conn:
-            bundle = load_dataset_from_db(conn, exclude_synthetic=True)
-            report = train_and_publish_models(
-                bundle,
-                cfg=cfg,
-                model_types=selected_models,
-                seed=effective_seed,
-                conn=conn,
-            )
+        with db_connection(db_url) as read_conn:
+            bundle = load_dataset_from_db(read_conn, exclude_synthetic=True)
+        report = train_and_publish_models(
+            bundle,
+            cfg=cfg,
+            model_types=selected_models,
+            seed=effective_seed,
+            conn_factory=lambda: db_connection(db_url),
+            max_workers=int(args.workers),
+        )
 
         invalidation: CacheInvalidationResult | None = None
         if not args.skip_invalidate:

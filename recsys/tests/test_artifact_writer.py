@@ -463,6 +463,82 @@ def test_train_and_publish_models_reuses_baseline_and_supports_dry_run():
     assert all(m.version_id is None and m.fit_ms >= 0 for m in report_dry.models)
 
 
+def test_train_and_publish_models_parallel_conn_factory_preserves_order_and_serializes_baseline_before_tfidf():
+    movies, ratings = _sample_dataset()
+    users = pd.DataFrame([
+        {"id": 1, "name": "U1", "is_synthetic": False, "preferred_genres": [], "preferred_moods": []},
+        {"id": 2, "name": "U2", "is_synthetic": False, "preferred_genres": [], "preferred_moods": []},
+        {"id": 3, "name": "U3", "is_synthetic": False, "preferred_genres": [], "preferred_moods": []},
+    ])
+    bundle = DatasetBundle(
+        movies_df=movies,
+        ratings_df=ratings,
+        watch_history_df=pd.DataFrame(columns=["user_id", "movie_id", "progress_percent", "completed"]),
+        watchlist_df=pd.DataFrame(columns=["user_id", "movie_id"]),
+        users_df=users,
+    )
+    cfg = load_config(env={}, load_dotenv_files=False)
+    conns: list[FakeConn] = []
+    lock = threading.Lock()
+    events: list[str] = []
+
+    class TrackingWriter(ArtifactWriter):
+        def publish_baseline_bias(self, conn, model, *, dataset_snapshot, duration_ms, version_tag=None):
+            events.append("baseline_start")
+            res = super().publish_baseline_bias(
+                conn,
+                model,
+                dataset_snapshot=dataset_snapshot,
+                duration_ms=duration_ms,
+                version_tag=version_tag,
+            )
+            events.append("baseline_end")
+            return res
+
+        def publish_tfidf_cb(self, conn, model, *, dataset_snapshot, duration_ms, version_tag=None):
+            events.append("tfidf_start")
+            return super().publish_tfidf_cb(
+                conn,
+                model,
+                dataset_snapshot=dataset_snapshot,
+                duration_ms=duration_ms,
+                version_tag=version_tag,
+            )
+
+    @contextmanager
+    def _conn_factory():
+        c = FakeConn()
+        with lock:
+            conns.append(c)
+        yield c
+
+    with pytest.raises(ValueError, match="mutually exclusive|both"):
+        train_and_publish_models(
+            bundle,
+            cfg=cfg,
+            model_types=("baseline_bias",),
+            conn=FakeConn(),
+            conn_factory=_conn_factory,
+        )
+
+    assert build_train_parser().parse_args(["--models", "all", "--workers", "4"]).workers == 4
+
+    report = train_and_publish_models(
+        bundle,
+        cfg=cfg,
+        model_types=MODEL_TYPES,
+        seed=42,
+        conn_factory=_conn_factory,
+        max_workers=4,
+        writer=TrackingWriter(),
+    )
+    assert report.dry_run is False
+    assert tuple(m.model_type for m in report.models) == MODEL_TYPES
+    assert len(conns) == 6
+    assert all(c.committed and not c.rolled_back for c in conns)
+    assert events.index("baseline_end") < events.index("tfidf_start")
+
+
 def test_train_cli_parser_and_offline_csv_dry_run(tmp_path, monkeypatch):
     parser = build_train_parser()
     args = parser.parse_args(["--models", "all", "--seed", "42"])
@@ -545,7 +621,7 @@ def test_train_cli_db_mode_publishes_and_tolerates_webhook_404(monkeypatch):
             f"http://127.0.0.1:{port}/api/internal/cache/invalidate",
         ])
         assert rc_404 == 0
-        assert len(conns) == 1 and conns[0].committed
+        assert sum(1 for c in conns if c.committed) == 1
     finally:
         server.shutdown()
         server.server_close()
@@ -556,7 +632,7 @@ def test_train_cli_db_mode_publishes_and_tolerates_webhook_404(monkeypatch):
     )
     rc_skip = train_main(["--models", "funk_svd", "--seed", "42", "--skip-invalidate"])
     assert rc_skip == 0
-    assert len(conns) == 2 and conns[1].committed
+    assert sum(1 for c in conns if c.committed) == 2
 
 
 def test_live_db_active_model_versions_contract_when_populated():
