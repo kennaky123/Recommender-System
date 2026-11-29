@@ -1,15 +1,20 @@
 from datetime import datetime, timezone
+import http.server
+import threading
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from recsys.cli import notify_cache_invalidation, parse_models_arg
+from recsys.config import load_config
 from recsys.db.artifact_writer import (
     MODEL_TYPES,
     ArtifactWriter,
     execute_blue_green_swap,
     generate_version_tag,
 )
+from recsys.db.loader import DatasetBundle
 from recsys.models import (
     BaselineBiasRecommender,
     FunkSvdBiasRecommender,
@@ -19,6 +24,7 @@ from recsys.models import (
     UserKnnPearsonRecommender,
     WeightedSlopeOneRecommender,
 )
+from recsys.train import build_train_parser, main as train_main, train_and_publish_models
 
 
 class FakeCopy:
@@ -259,3 +265,134 @@ def test_artifact_writer_rejects_copy_failure_self_edges_non_finite_invalid_sour
     gm = GlobalMeanRecommender().fit(ratings, movies)
     with pytest.raises(TypeError, match="Unsupported recommender"):
         writer.publish_model(FakeConn(), gm, dataset_snapshot=snapshot, duration_ms=5)
+
+
+def test_parse_models_arg_handles_all_comma_lists_and_rejects_unknown():
+    assert parse_models_arg("all") == MODEL_TYPES
+    assert parse_models_arg("funk_svd,baseline_bias,funk_svd") == ("baseline_bias", "funk_svd")
+    assert parse_models_arg(["tfidf_cb", "item_knn"]) == ("item_knn", "tfidf_cb")
+    with pytest.raises(ValueError, match="Unknown model"):
+        parse_models_arg("funk_svd,bogus_model")
+    with pytest.raises(ValueError, match="Unknown model"):
+        parse_models_arg("all,bogus_model")
+    with pytest.raises(ValueError, match="At least one model"):
+        parse_models_arg(" , ")
+
+
+def test_notify_cache_invalidation_sends_token_and_is_non_fatal_on_failure():
+    received: dict[str, object] = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            content_len = int(self.headers.get("Content-Length", "0") or "0")
+            if content_len > 0:
+                self.rfile.read(content_len)
+            received["path"] = self.path
+            received["token"] = self.headers.get("x-internal-token")
+            if self.path == "/api/internal/cache/invalidate":
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        def log_message(self, format, *args):
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        ok_res = notify_cache_invalidation(
+            f"http://127.0.0.1:{port}/api/internal/cache/invalidate",
+            internal_api_token="tok-123",
+        )
+        assert ok_res.ok is True
+        assert ok_res.status_code == 200
+        assert received["token"] == "tok-123"
+
+        no_tok_res = notify_cache_invalidation(
+            f"http://127.0.0.1:{port}/api/internal/cache/invalidate",
+            internal_api_token="",
+        )
+        assert no_tok_res.ok is True
+        assert received["token"] is None
+
+        not_found = notify_cache_invalidation(
+            f"http://127.0.0.1:{port}/missing",
+            internal_api_token="tok-123",
+        )
+        assert not_found.ok is False
+        assert not_found.status_code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Connection refused on closed port must NOT raise
+    down_res = notify_cache_invalidation(f"http://127.0.0.1:{port}/api/internal/cache/invalidate")
+    assert down_res.ok is False
+    assert down_res.status_code is None
+
+
+def test_train_and_publish_models_reuses_baseline_and_supports_dry_run():
+    movies, ratings = _sample_dataset()
+    users = pd.DataFrame([
+        {"id": 1, "name": "U1", "is_synthetic": False, "preferred_genres": [], "preferred_moods": []},
+        {"id": 2, "name": "U2", "is_synthetic": False, "preferred_genres": [], "preferred_moods": []},
+        {"id": 3, "name": "U3", "is_synthetic": False, "preferred_genres": [], "preferred_moods": []},
+    ])
+    bundle = DatasetBundle(
+        movies_df=movies,
+        ratings_df=ratings,
+        watch_history_df=pd.DataFrame(columns=["user_id", "movie_id", "progress_percent", "completed"]),
+        watchlist_df=pd.DataFrame(columns=["user_id", "movie_id"]),
+        users_df=users,
+    )
+    cfg = load_config(env={}, load_dotenv_files=False)
+
+    # Publishing only item_knn must not publish baseline_bias to DB
+    conn = FakeConn()
+    report_single = train_and_publish_models(
+        bundle, cfg=cfg, model_types=("item_knn",), seed=42, conn=conn
+    )
+    assert [m.model_type for m in report_single.models] == ["item_knn"]
+    assert report_single.dry_run is False
+    assert report_single.models[0].version_id == 42
+    insert_calls = [q for q in conn.cur.queries if "INSERT INTO model_versions" in q[0]]
+    assert len(insert_calls) == 1
+    assert insert_calls[0][1][0] == "item_knn"
+
+    # Dry-run (conn=None) fits all 6 models without touching DB
+    report_dry = train_and_publish_models(
+        bundle, cfg=cfg, model_types=MODEL_TYPES, seed=42, conn=None
+    )
+    assert report_dry.dry_run is True
+    assert tuple(m.model_type for m in report_dry.models) == MODEL_TYPES
+    assert all(m.version_id is None and m.fit_ms >= 0 for m in report_dry.models)
+
+
+def test_train_cli_parser_and_offline_csv_dry_run(tmp_path):
+    parser = build_train_parser()
+    args = parser.parse_args(["--models", "all", "--seed", "42"])
+    assert args.models == "all"
+    assert args.seed == 42
+
+    (tmp_path / "movies.csv").write_text(
+        "movieId,title,genres\n1,Interstellar (2014),Sci-Fi|Drama\n2,Arrival (2016),Sci-Fi\n3,Comedy (2010),Comedy\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "ratings.csv").write_text(
+        "userId,movieId,rating,timestamp\n"
+        "1,1,5.0,1700000001\n1,2,4.5,1700000002\n1,3,2.0,1700000003\n"
+        "2,1,4.5,1700000004\n2,2,4.0,1700000005\n2,3,1.5,1700000006\n"
+        "3,1,4.0,1700000007\n3,2,3.5,1700000008\n3,3,2.5,1700000009\n",
+        encoding="utf-8",
+    )
+
+    rc = train_main(["--models", "baseline_bias,funk_svd,tfidf_cb", "--seed", "42", "--offline-csv", "--csv-dir", str(tmp_path)])
+    assert rc == 0
