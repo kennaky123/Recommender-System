@@ -5,7 +5,9 @@ import pandas as pd
 import pytest
 
 from recsys.config import load_config
+from recsys.models.base import normalize_rating_score
 from recsys.models.funk_svd import FunkSvdBiasRecommender
+from recsys.models.tfidf_cb import TfidfContentRecommender, tokenize_text
 
 
 def test_funk_svd_deterministic_and_converges():
@@ -167,3 +169,168 @@ def test_funk_svd_early_stopping_val_only_zeroing_and_edge_cases():
             pd.DataFrame(base_rows),
             pd.DataFrame([{"id": m} for m in range(1, 5)]),
         )
+
+
+
+def test_tfidf_cb_top40_l2_normalized_and_negative_feedback():
+    movies = pd.DataFrame([
+        {
+            "id": 1,
+            "title": "Interstellar",
+            "genres": ["Sci-Fi", "Drama"],
+            "tags": ["space", "time"],
+            "synopsis": "Astronauts travel through a wormhole in space.",
+        },
+        {
+            "id": 2,
+            "title": "Arrival",
+            "genres": ["Sci-Fi"],
+            "tags": ["linguistics", "space"],
+            "synopsis": "A linguist communicates with alien spacecraft.",
+        },
+        {
+            "id": 3,
+            "title": "Dumb Comedy",
+            "genres": ["Comedy"],
+            "tags": ["slapstick"],
+            "synopsis": "Funny friends on a chaotic road trip.",
+        },
+    ])
+    ratings = pd.DataFrame([
+        {"user_id": 1, "movie_id": 1, "rating": 5.0},
+        {"user_id": 1, "movie_id": 3, "rating": 1.0},
+    ])
+    cb = TfidfContentRecommender(top_terms=40).fit(ratings, movies)
+
+    norm_1 = math.sqrt(sum(w * w for _, w, _ in cb.movie_terms[1]))
+    assert math.isclose(norm_1, 1.0, rel_tol=1e-4)
+    assert math.isclose(cb.movie_tfidf_norms[1], 1.0, rel_tol=1e-4)
+    assert len(cb.movie_terms[1]) <= 40
+    assert all(
+        sf in {"genre", "tag", "title", "synopsis"}
+        for _, _, sf in cb.movie_terms[1]
+    )
+    assert cb.compute_item_similarity(1, 2) > 0.0
+    assert cb.predict_similarity(1, 2) > 0.5 > cb.predict_similarity(1, 3)
+    assert math.isclose(
+        normalize_rating_score(cb.predict_score(1, 2)),
+        cb.predict_similarity(1, 2),
+        abs_tol=1e-9,
+    )
+
+
+def test_tfidf_cb_field_weights_source_field_priority_top_k_and_ubiquitous_filter():
+    tokens = tokenize_text("Sci-Fi: A Mind-Bending 2001 Odyssey!")
+    assert tokens == ["sci-fi", "mind-bending", "2001", "odyssey"]
+
+    # 3 movies: "common" appears in all 3 (df=N -> idf=0); movie 1 has >50 unique terms
+    extra_words = " ".join(f"uniqueterm{i:02d}" for i in range(55))
+    movies = pd.DataFrame([
+        {
+            "id": 1,
+            "title": "Starlight",
+            "genres": ["Action", "Starlight"],
+            "tags": ["starlight"],
+            "synopsis": f"common {extra_words}",
+        },
+        {
+            "id": 2,
+            "title": "Comedy Hour",
+            "genres": ["Comedy"],
+            "tags": ["funny"],
+            "synopsis": "common lighthearted laughs",
+        },
+        {
+            "id": 3,
+            "title": "Drama Story",
+            "genres": ["Drama"],
+            "tags": ["emotional"],
+            "synopsis": "common quiet reflection",
+        },
+    ])
+    ratings = pd.DataFrame([{"user_id": 1, "movie_id": 1, "rating": 5.0}])
+    cb = TfidfContentRecommender(top_terms=40).fit(ratings, movies)
+
+    terms_1 = cb.movie_terms[1]
+    term_names_1 = [t for t, _, _ in terms_1]
+    assert len(terms_1) == 40
+    assert len(set(term_names_1)) == 40
+    assert "common" not in term_names_1
+    assert math.isclose(
+        math.sqrt(sum(w * w for _, w, _ in terms_1)), 1.0, rel_tol=1e-4
+    )
+
+    # "starlight" appears in genre (2.5), tag (2.0), title (2.0) -> source_field='genre'
+    sf_by_term = {t: sf for t, _, sf in terms_1}
+    assert sf_by_term["starlight"] == "genre"
+
+    # Exact smoothed IDF = log((3 + 1) / (1 + 1)) = log(2) for unique terms in movie 1
+    assert math.isclose(cb.idf_weights["starlight"], math.log(4.0 / 2.0), abs_tol=1e-9)
+    assert cb.idf_weights["common"] == 0.0
+
+
+def test_tfidf_cb_all_four_user_signals_onboarding_threshold_and_missing_metadata():
+    movies = pd.DataFrame([
+        {"id": 1, "title": "Orbital", "genres": ["Sci-Fi"], "moods": ["mind-bending"]},
+        {"id": 2, "title": "Cosmos", "genres": ["Sci-Fi"], "moods": ["mind-bending"]},
+        {"id": 3, "title": "Heist", "genres": ["Action"], "moods": ["intense"]},
+        {"id": 4, "title": "Slapstick", "genres": ["Comedy"], "moods": ["fun"]},
+        {"id": 5, "title": "Mystery Box", "genres": ["Mystery"], "moods": ["calm"]},
+        {"id": 6, "title": "Noir", "genres": ["Crime"], "moods": ["dramatic"]},
+        {"id": 7, "title": None, "genres": None, "tags": None, "synopsis": np.nan},
+    ])
+    ratings = pd.DataFrame([
+        # User 20 (warm >= 5 explicit ratings): onboarding Sci-Fi MUST be ignored
+        {"user_id": 20, "movie_id": 3, "rating": 4.5},
+        {"user_id": 20, "movie_id": 4, "rating": 4.5},
+        {"user_id": 20, "movie_id": 5, "rating": 4.0},
+        {"user_id": 20, "movie_id": 6, "rating": 4.0},
+        {"user_id": 20, "movie_id": 1, "rating": 1.0},
+    ])
+    watch_history = pd.DataFrame([
+        # User 10 watched movie 1 >= 50% (positive) and movie 4 only 25% incomplete (ignored)
+        {"user_id": 10, "movie_id": 1, "progress_percent": 55.0, "completed": False},
+        {"user_id": 10, "movie_id": 4, "progress_percent": 25.0, "completed": False},
+        # User 11 completed movie 3 even with low progress_percent field
+        {"user_id": 11, "movie_id": 3, "progress_percent": 10.0, "completed": True},
+    ])
+    watchlist = pd.DataFrame([
+        {"user_id": 12, "movie_id": 3},
+    ])
+    users = pd.DataFrame([
+        {"id": 13, "preferred_genres": ["Sci-Fi"], "preferred_moods": ["mind-bending"]},
+        {"id": 20, "preferred_genres": ["Sci-Fi"], "preferred_moods": ["mind-bending"]},
+    ])
+
+    unfitted = TfidfContentRecommender()
+    with pytest.raises(RuntimeError, match="must be fitted"):
+        unfitted.predict_similarity(10, 1)
+    with pytest.raises(ValueError):
+        TfidfContentRecommender(top_terms=0)
+
+    cb = TfidfContentRecommender(top_terms=40).fit(
+        ratings,
+        movies,
+        watch_history_df=watch_history,
+        watchlist_df=watchlist,
+        users_df=users,
+    )
+
+    # Watch history >=50% boosts Sci-Fi (2), <50% incomplete ignored on Comedy (4)
+    assert cb.predict_similarity(10, 2) > 0.5
+    assert math.isclose(cb.predict_similarity(10, 4), 0.5, abs_tol=1e-9)
+    # Completed=True watch history & Watchlist boost Action (3)
+    assert cb.predict_similarity(11, 3) > 0.5
+    assert cb.predict_similarity(12, 3) > 0.5
+    # Cold onboarding user 13 (0 ratings < 5) matches Sci-Fi (1, 2) > 0.5
+    assert cb.predict_similarity(13, 1) > 0.5
+    # Warm user 20 (5 ratings >= 5) ignores onboarding Sci-Fi and rated movie 1 = 1.0 -> negative for movie 2
+    assert cb.predict_similarity(20, 2) < 0.5
+    # Missing metadata movie 7 and unknown user 999 -> neutral 0.5 (score 2.75)
+    assert math.isclose(cb.movie_tfidf_norms[7], 0.0, abs_tol=1e-9)
+    assert math.isclose(cb.predict_similarity(13, 7), 0.5, abs_tol=1e-9)
+    assert math.isclose(cb.predict_similarity(999, 1), 0.5, abs_tol=1e-9)
+    assert math.isclose(cb.predict_score(999, 1), 2.75, abs_tol=1e-9)
+
+    cfg = load_config(env={}, load_dotenv_files=False)
+    assert cb.get_hyperparams() == cfg.get_model_hyperparams("tfidf_cb")
