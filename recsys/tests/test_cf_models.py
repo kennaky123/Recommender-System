@@ -205,3 +205,42 @@ def test_item_knn_exact_adjusted_cosine_intersection_and_baseline_offset_predict
 
     cfg = load_config(env={}, load_dotenv_files=False)
     assert iknn.get_hyperparams() == cfg.get_model_hyperparams("item_knn")
+
+
+from recsys.models.slope_one import WeightedSlopeOneRecommender
+
+
+def test_weighted_slope_one_exact_dev_sign_and_weighted_prediction():
+    ratings = pd.DataFrame([
+        {"user_id": 1, "movie_id": 1, "rating": 5.0},
+        {"user_id": 1, "movie_id": 2, "rating": 4.0},
+        {"user_id": 1, "movie_id": 3, "rating": 2.0},
+        {"user_id": 2, "movie_id": 1, "rating": 4.0},
+        {"user_id": 2, "movie_id": 2, "rating": 3.0},
+        {"user_id": 2, "movie_id": 3, "rating": 2.0},
+        {"user_id": 3, "movie_id": 1, "rating": 4.5},
+        {"user_id": 3, "movie_id": 3, "rating": 1.5},
+        {"user_id": 4, "movie_id": 2, "rating": 3.5},
+        {"user_id": 4, "movie_id": 3, "rating": 2.5},
+    ])
+    movies = pd.DataFrame([{"id": 1}, {"id": 2}, {"id": 3}])
+
+    s1 = WeightedSlopeOneRecommender(min_co_ratings=2, top_k=50).fit(ratings, movies)
+
+    # For target movie i=2: dev_{1,2} = +1.0 (c=2), dev_{3,2} = -4/3 (c=3)
+    devs_for_2 = {nbr: (dev, cnt) for nbr, dev, cnt in s1.pair_devs[2]}
+    assert devs_for_2[1][1] == 2 and math.isclose(devs_for_2[1][0], 1.0, abs_tol=1e-9)
+    assert devs_for_2[3][1] == 3 and math.isclose(devs_for_2[3][0], -4.0 / 3.0, abs_tol=1e-9)
+
+    # Antisymmetry check: dev_{2,1} = -1.0
+    devs_for_1 = {nbr: (dev, cnt) for nbr, dev, cnt in s1.pair_devs[1]}
+    assert devs_for_1[2][1] == 2 and math.isclose(devs_for_1[2][0], -1.0, abs_tol=1e-9)
+
+    # Prediction for user 3 on movie 2: ((4.5 - 1.0)*2 + (1.5 - (-4/3))*3) / (2 + 3) = 3.1
+    assert math.isclose(s1.predict_score(3, 2), 3.1, abs_tol=1e-9)
+    assert math.isclose(
+        s1.predict_score(5, 2), s1.baseline.predict_score(5, 2), abs_tol=1e-9
+    )
+
+    cfg = load_config(env={}, load_dotenv_files=False)
+    assert s1.get_hyperparams() == cfg.get_model_hyperparams("slope_one")
