@@ -334,3 +334,78 @@ def test_tfidf_cb_all_four_user_signals_onboarding_threshold_and_missing_metadat
 
     cfg = load_config(env={}, load_dotenv_files=False)
     assert cb.get_hyperparams() == cfg.get_model_hyperparams("tfidf_cb")
+
+
+import time
+from pathlib import Path
+from recsys.db.loader import load_dataset_from_csv
+
+
+def test_models_package_reexports_funk_svd_and_tfidf_with_config_parity():
+    from recsys.models import (
+        FunkSvdBiasRecommender as PkgFunkSvd,
+        TfidfContentRecommender as PkgTfidf,
+    )
+
+    cfg = load_config(env={}, load_dotenv_files=False)
+    svd = PkgFunkSvd.from_config(cfg.funk_svd, seed=cfg.seed)
+    cb = PkgTfidf.from_config(cfg.tfidf_cb)
+
+    assert svd.model_type == "funk_svd"
+    assert cb.model_type == "tfidf_cb"
+    assert svd.get_hyperparams() == cfg.get_model_hyperparams("funk_svd")
+    assert cb.get_hyperparams() == cfg.get_model_hyperparams("tfidf_cb")
+
+
+def test_svd_and_tfidf_smoke_real_movielens_100k_under_budget():
+    ml_dir = Path(__file__).resolve().parents[2] / "server" / "data" / "ml-latest-small"
+    if not (ml_dir / "movies.csv").exists():
+        pytest.skip("ml-latest-small CSV not present locally")
+
+    bundle = load_dataset_from_csv(ml_dir)
+    cfg = load_config(env={}, load_dotenv_files=False)
+
+    t0 = time.perf_counter()
+    svd = FunkSvdBiasRecommender.from_config(cfg.funk_svd, seed=cfg.seed).fit(
+        bundle.ratings_df, bundle.movies_df
+    )
+    cb = TfidfContentRecommender.from_config(cfg.tfidf_cb).fit(
+        bundle.ratings_df,
+        bundle.movies_df,
+        watch_history_df=bundle.watch_history_df,
+        watchlist_df=bundle.watchlist_df,
+        users_df=bundle.users_df,
+    )
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 15.0
+
+    # Funk SVD invariants for Domain B persistence
+    assert len(svd.user_factors) == 610
+    assert len(svd.item_factors) > 9000
+    assert svd.train_rmse_history[-1] < svd.train_rmse_history[0]
+    for vec in svd.user_factors.values():
+        assert vec.dtype == np.float32 and vec.shape == (32,) and np.all(np.isfinite(vec))
+    for vec in svd.item_factors.values():
+        assert vec.dtype == np.float32 and vec.shape == (32,) and np.all(np.isfinite(vec))
+
+    svd_top10 = svd.recommend_top_k(user_id=1, k=10)
+    assert len(svd_top10) == 10
+    assert len({mid for mid, _ in svd_top10}) == 10
+    assert all(0.5 <= score <= 5.0 for _, score in svd_top10)
+
+    # TF-IDF invariants for Domain B persistence
+    assert len(cb.movie_terms) > 9000
+    for mid, terms in cb.movie_terms.items():
+        if not terms:
+            continue
+        assert len(terms) <= 40
+        assert len({t for t, _, _ in terms}) == len(terms)
+        assert all(sf in {"genre", "tag", "title", "synopsis"} for _, _, sf in terms)
+        assert "movielens" not in {t for t, _, _ in terms}
+        norm = math.sqrt(sum(w * w for _, w, _ in terms))
+        assert math.isclose(norm, 1.0, rel_tol=1e-4)
+
+    cb_top10 = cb.recommend_top_k(user_id=1, k=10)
+    assert len(cb_top10) == 10
+    assert len({mid for mid, _ in cb_top10}) == 10
+    assert all(0.5 <= score <= 5.0 for _, score in cb_top10)
