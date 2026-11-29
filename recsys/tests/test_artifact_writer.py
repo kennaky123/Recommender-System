@@ -1,10 +1,16 @@
+from contextlib import contextmanager
 from datetime import datetime, timezone
+import http.client
 import http.server
+import socket
 import threading
+import urllib.request
 
 import numpy as np
 import pandas as pd
 import pytest
+from psycopg._copy_base import TextFormatter
+from psycopg.adapt import Transformer
 
 from recsys.cli import notify_cache_invalidation, parse_models_arg
 from recsys.config import load_config
@@ -32,8 +38,10 @@ class FakeCopy:
     def __init__(self, statement: str) -> None:
         self.statement = statement
         self.rows: list[tuple] = []
+        self._formatter = TextFormatter(Transformer())
 
     def write_row(self, row: tuple) -> None:
+        self._formatter.write_row(row)
         self.rows.append(tuple(row))
 
     def __enter__(self) -> "FakeCopy":
@@ -267,6 +275,40 @@ def test_artifact_writer_rejects_copy_failure_self_edges_non_finite_invalid_sour
     with pytest.raises(TypeError, match="Unsupported recommender"):
         writer.publish_model(FakeConn(), gm, dataset_snapshot=snapshot, duration_ms=5)
 
+    # slope_one self-edge rejection
+    s1 = WeightedSlopeOneRecommender(min_co_ratings=2, top_k=10).fit(ratings, movies, baseline=baseline)
+    s1.pair_devs[1] = [(1, 0.5, 3)]
+    c_self_s1 = FakeConn()
+    with pytest.raises(ValueError, match="Self-edge"):
+        writer.publish_slope_one(c_self_s1, s1, dataset_snapshot=snapshot, duration_ms=5)
+    assert c_self_s1.rolled_back and not c_self_s1.committed
+
+    # bool rejection on duration_ms / rating_count
+    with pytest.raises(ValueError, match="bool"):
+        writer.publish_baseline_bias(FakeConn(), baseline, dataset_snapshot=snapshot, duration_ms=True)
+    bad_count_base = BaselineBiasRecommender().fit(ratings, movies)
+    bad_count_base.user_counts[1] = True  # type: ignore[assignment]
+    c_bool_cnt = FakeConn()
+    with pytest.raises(ValueError, match="bool"):
+        writer.publish_baseline_bias(c_bool_cnt, bad_count_base, dataset_snapshot=snapshot, duration_ms=5)
+    assert c_bool_cnt.rolled_back and not c_bool_cnt.committed
+
+    # empty latent_factors rejection
+    svd_empty = FunkSvdBiasRecommender(k=4, epochs=2, val_ratio=0.0, seed=42).fit(ratings, movies)
+    svd_empty.user_factors[1] = np.array([], dtype=np.float32)
+    c_empty_vec = FakeConn()
+    with pytest.raises(ValueError, match="must not be empty"):
+        writer.publish_funk_svd(c_empty_vec, svd_empty, dataset_snapshot=snapshot, duration_ms=5)
+    assert c_empty_vec.rolled_back and not c_empty_vec.committed
+
+    # rank_order > 32767 (SMALLINT overflow) rejection
+    uknn_overflow = UserKnnPearsonRecommender(min_co_ratings=2, top_k=10).fit(ratings, movies, baseline=baseline)
+    uknn_overflow.user_neighbors[1] = [(i + 2, 0.5, 2) for i in range(32768)]
+    c_rank_ovf = FakeConn()
+    with pytest.raises(ValueError, match="rank_order"):
+        writer.publish_user_knn(c_rank_ovf, uknn_overflow, dataset_snapshot=snapshot, duration_ms=5)
+    assert c_rank_ovf.rolled_back and not c_rank_ovf.committed
+
 
 def test_parse_models_arg_handles_all_comma_lists_and_rejects_unknown():
     assert parse_models_arg("all") == MODEL_TYPES
@@ -340,6 +382,50 @@ def test_notify_cache_invalidation_sends_token_and_is_non_fatal_on_failure():
     assert down_res.status_code is None
 
 
+def test_notify_cache_invalidation_handles_http_protocol_exceptions_without_raising(monkeypatch):
+    # Raw TCP server returning malformed HTTP bytes triggers http.client.BadStatusLine
+    srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv_sock.bind(("127.0.0.1", 0))
+    srv_sock.listen(1)
+    port = srv_sock.getsockname()[1]
+
+    def _serve_malformed() -> None:
+        conn, _ = srv_sock.accept()
+        with conn:
+            conn.recv(1024)
+            conn.sendall(b"NOT_HTTP\r\n\r\n")
+
+    thread = threading.Thread(target=_serve_malformed, daemon=True)
+    thread.start()
+    try:
+        res_bad = notify_cache_invalidation(
+            f"http://127.0.0.1:{port}/api/internal/cache/invalidate",
+            timeout_seconds=2.0,
+        )
+        assert res_bad.ok is False
+        assert res_bad.status_code is None
+    finally:
+        thread.join(timeout=2.0)
+        srv_sock.close()
+
+    # BadStatusLine and IncompleteRead during response read must also be caught cleanly
+    def _raise_bad_status(*args, **kwargs):
+        raise http.client.BadStatusLine("NOT_HTTP")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _raise_bad_status)
+    res_status = notify_cache_invalidation("http://127.0.0.1:5050/api/internal/cache/invalidate")
+    assert res_status.ok is False
+    assert res_status.status_code is None
+
+    def _raise_incomplete(*args, **kwargs):
+        raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _raise_incomplete)
+    res_inc = notify_cache_invalidation("http://127.0.0.1:5050/api/internal/cache/invalidate")
+    assert res_inc.ok is False
+    assert res_inc.status_code is None
+
+
 def test_train_and_publish_models_reuses_baseline_and_supports_dry_run():
     movies, ratings = _sample_dataset()
     users = pd.DataFrame([
@@ -377,7 +463,7 @@ def test_train_and_publish_models_reuses_baseline_and_supports_dry_run():
     assert all(m.version_id is None and m.fit_ms >= 0 for m in report_dry.models)
 
 
-def test_train_cli_parser_and_offline_csv_dry_run(tmp_path):
+def test_train_cli_parser_and_offline_csv_dry_run(tmp_path, monkeypatch):
     parser = build_train_parser()
     args = parser.parse_args(["--models", "all", "--seed", "42"])
     assert args.models == "all"
@@ -395,8 +481,82 @@ def test_train_cli_parser_and_offline_csv_dry_run(tmp_path):
         encoding="utf-8",
     )
 
+    monkeypatch.setattr(
+        "recsys.train.db_connection",
+        lambda *a, **kw: pytest.fail("db_connection must not be called in --offline-csv mode"),
+    )
+    monkeypatch.setattr(
+        "recsys.train.notify_cache_invalidation",
+        lambda *a, **kw: pytest.fail("notify_cache_invalidation must not be called in --offline-csv mode"),
+    )
+
     rc = train_main(["--models", "baseline_bias,funk_svd,tfidf_cb", "--seed", "42", "--offline-csv", "--csv-dir", str(tmp_path)])
     assert rc == 0
+
+
+def test_train_cli_db_mode_publishes_and_tolerates_webhook_404(monkeypatch):
+    movies, ratings = _sample_dataset()
+    users = pd.DataFrame([
+        {"id": 1, "name": "U1", "is_synthetic": False, "preferred_genres": [], "preferred_moods": []},
+        {"id": 2, "name": "U2", "is_synthetic": False, "preferred_genres": [], "preferred_moods": []},
+        {"id": 3, "name": "U3", "is_synthetic": False, "preferred_genres": [], "preferred_moods": []},
+    ])
+    bundle = DatasetBundle(
+        movies_df=movies,
+        ratings_df=ratings,
+        watch_history_df=pd.DataFrame(columns=["user_id", "movie_id", "progress_percent", "completed"]),
+        watchlist_df=pd.DataFrame(columns=["user_id", "movie_id"]),
+        users_df=users,
+    )
+    conns: list[FakeConn] = []
+
+    @contextmanager
+    def _fake_db_conn(url=None, **kwargs):
+        c = FakeConn()
+        conns.append(c)
+        yield c
+
+    monkeypatch.setattr("recsys.train.db_connection", _fake_db_conn)
+    monkeypatch.setattr("recsys.train.load_dataset_from_db", lambda conn, exclude_synthetic=True: bundle)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            content_len = int(self.headers.get("Content-Length", "0") or "0")
+            if content_len > 0:
+                self.rfile.read(content_len)
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        rc_404 = train_main([
+            "--models",
+            "baseline_bias",
+            "--seed",
+            "42",
+            "--invalidate-url",
+            f"http://127.0.0.1:{port}/api/internal/cache/invalidate",
+        ])
+        assert rc_404 == 0
+        assert len(conns) == 1 and conns[0].committed
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    monkeypatch.setattr(
+        "recsys.train.notify_cache_invalidation",
+        lambda *a, **kw: pytest.fail("notify_cache_invalidation must not run with --skip-invalidate"),
+    )
+    rc_skip = train_main(["--models", "funk_svd", "--seed", "42", "--skip-invalidate"])
+    assert rc_skip == 0
+    assert len(conns) == 2 and conns[1].committed
 
 
 def test_live_db_active_model_versions_contract_when_populated():
@@ -404,14 +564,73 @@ def test_live_db_active_model_versions_contract_when_populated():
         with db_connection(connect_timeout=2) as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT model_type, COUNT(*) FROM model_versions "
-                    "WHERE is_active = TRUE GROUP BY model_type"
+                    "SELECT model_type, id FROM model_versions WHERE is_active = TRUE"
                 )
-                active_counts = dict(cur.fetchall())
-                if not active_counts:
+                rows = cur.fetchall()
+                if not rows:
                     pytest.skip("Domain B has no active models yet (run python -m recsys.train first)")
+
+                active_by_type: dict[str, list[int]] = {}
+                for mt, vid in rows:
+                    active_by_type.setdefault(str(mt), []).append(int(vid))
+
                 for mt in MODEL_TYPES:
-                    assert active_counts.get(mt) == 1, f"Expected 1 active row for {mt}"
+                    vids = active_by_type.get(mt, [])
+                    assert len(vids) == 1, f"Expected 1 active row for {mt}, got {vids}"
+
+                active_ids = {mt: active_by_type[mt][0] for mt in MODEL_TYPES}
+
+                for mt in ("baseline_bias", "funk_svd"):
+                    cur.execute(
+                        "SELECT COUNT(*) FROM global_model_stats WHERE model_version_id = %s",
+                        (active_ids[mt],),
+                    )
+                    assert int(cur.fetchone()[0]) == 1
+
+                    cur.execute(
+                        "SELECT COUNT(*) FROM user_biases_and_factors WHERE model_version_id = %s",
+                        (active_ids[mt],),
+                    )
+                    assert int(cur.fetchone()[0]) > 0
+
+                    cur.execute(
+                        "SELECT COUNT(*) FROM item_biases_and_factors WHERE model_version_id = %s",
+                        (active_ids[mt],),
+                    )
+                    assert int(cur.fetchone()[0]) > 0
+
+                cur.execute(
+                    "SELECT COUNT(*) FROM user_biases_and_factors "
+                    "WHERE model_version_id = %s AND latent_factors IS NOT NULL",
+                    (active_ids["funk_svd"],),
+                )
+                assert int(cur.fetchone()[0]) > 0
+
+                cur.execute(
+                    "SELECT COUNT(*) FROM user_similarities WHERE model_version_id = %s",
+                    (active_ids["user_knn"],),
+                )
+                assert int(cur.fetchone()[0]) > 0
+
+                cur.execute(
+                    "SELECT COUNT(*) FROM item_similarities "
+                    "WHERE model_version_id = %s AND slope_one_dev IS NULL",
+                    (active_ids["item_knn"],),
+                )
+                assert int(cur.fetchone()[0]) > 0
+
+                cur.execute(
+                    "SELECT COUNT(*) FROM item_similarities "
+                    "WHERE model_version_id = %s AND slope_one_dev IS NOT NULL",
+                    (active_ids["slope_one"],),
+                )
+                assert int(cur.fetchone()[0]) > 0
+
+                cur.execute(
+                    "SELECT COUNT(*) FROM movie_tfidf_terms WHERE model_version_id = %s",
+                    (active_ids["tfidf_cb"],),
+                )
+                assert int(cur.fetchone()[0]) > 0
 
                 cur.execute(
                     "SELECT COUNT(*) FROM movies WHERE bayesian_avg > 0 AND tfidf_norm > 0"

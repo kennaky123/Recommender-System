@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import logging
 import urllib.error
 import urllib.request
@@ -88,19 +89,24 @@ def notify_cache_invalidation(
                 message=f"Unexpected HTTP status {status_int}",
             )
     except urllib.error.HTTPError as exc:
+        try:
+            code = int(exc.code)
+            reason = exc.reason
+        finally:
+            exc.close()
         logger.warning(
             "Cache invalidation failed with HTTP %s from %s (%s)",
-            exc.code,
+            code,
             url,
-            exc.reason,
+            reason,
         )
         return CacheInvalidationResult(
             ok=False,
-            status_code=int(exc.code),
+            status_code=code,
             url=url,
-            message=f"HTTP {exc.code}: {exc.reason}",
+            message=f"HTTP {code}: {reason}",
         )
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         logger.warning(
             "Cache invalidation skipped (Express server unreachable at %s): %s",
             url,
