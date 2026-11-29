@@ -1,0 +1,98 @@
+"""Unit tests, edge cases, and smoke tests for classical CF and Baseline recommenders."""
+
+import math
+import pandas as pd
+import pytest
+
+from recsys.config import load_config
+from recsys.models.baseline import (
+    BaselineBiasRecommender,
+    GlobalMeanRecommender,
+)
+
+
+def test_global_mean_and_baseline_bias_match_exact_alternating_and_bayesian_formulas():
+    ratings = pd.DataFrame([
+        {"user_id": 1, "movie_id": 1, "rating": 5.0},
+        {"user_id": 1, "movie_id": 2, "rating": 4.0},
+        {"user_id": 2, "movie_id": 1, "rating": 4.0},
+        {"user_id": 2, "movie_id": 2, "rating": 2.0},
+    ])
+    movies = pd.DataFrame([{"id": 1}, {"id": 2}, {"id": 3}])
+
+    gm = GlobalMeanRecommender(model_type="global_mean").fit(ratings, movies)
+    assert gm.model_type == "global_mean"
+    assert gm.total_ratings == 4
+    assert math.isclose(gm.global_mean, 3.75, abs_tol=1e-9)
+    assert math.isclose(gm.predict_score(999, 3), 3.75, abs_tol=1e-9)
+    assert gm.get_hyperparams() == {}
+
+    bb = BaselineBiasRecommender(
+        lambda_item=10.0, lambda_user=5.0, n_iters=5, bayesian_m=10.0
+    ).fit(ratings, movies)
+
+    mu = 3.75
+    bu = {1: 0.0, 2: 0.0}
+    bi = {1: 0.0, 2: 0.0}
+    for _ in range(5):
+        bi[1] = ((5.0 - mu - bu[1]) + (4.0 - mu - bu[2])) / (2 + 10.0)
+        bi[2] = ((4.0 - mu - bu[1]) + (2.0 - mu - bu[2])) / (2 + 10.0)
+        bu[1] = ((5.0 - mu - bi[1]) + (4.0 - mu - bi[2])) / (2 + 5.0)
+        bu[2] = ((4.0 - mu - bi[1]) + (2.0 - mu - bi[2])) / (2 + 5.0)
+
+    assert bb.total_ratings == 4
+    assert math.isclose(bb.global_mean, 3.75, abs_tol=1e-9)
+    assert bb.user_means == {1: 4.5, 2: 3.0}
+    assert bb.user_counts == {1: 2, 2: 2}
+    assert bb.item_means == {1: 4.5, 2: 3.0}
+    assert bb.item_counts[1] == 2 and bb.item_counts[2] == 2 and bb.item_counts[3] == 0
+    assert math.isclose(bb.item_biases[1], bi[1], abs_tol=1e-9)
+    assert math.isclose(bb.item_biases[2], bi[2], abs_tol=1e-9)
+    assert math.isclose(bb.user_biases[1], bu[1], abs_tol=1e-9)
+    assert math.isclose(bb.user_biases[2], bu[2], abs_tol=1e-9)
+    assert bb.user_biases[1] > 0.0 > bb.user_biases[2]
+    assert bb.item_biases[1] > 0.0 > bb.item_biases[2]
+
+    expected_bayes_1 = (2 * 4.5 + 10.0 * 3.75) / (2 + 10.0)
+    assert math.isclose(bb.bayesian_avgs[1], expected_bayes_1, abs_tol=1e-9)
+    assert math.isclose(bb.bayesian_avgs[3], 3.75, abs_tol=1e-9)
+    assert math.isclose(
+        bb.popularity_scores[1], expected_bayes_1 * math.log1p(2), abs_tol=1e-9
+    )
+    assert bb.popularity_scores[3] == 0.0
+
+    assert math.isclose(bb.predict_score(1, 1), mu + bu[1] + bi[1], abs_tol=1e-9)
+    assert math.isclose(bb.predict_score(999, 1), mu + bi[1], abs_tol=1e-9)
+    assert math.isclose(bb.predict_score(1, 3), mu + bu[1], abs_tol=1e-9)
+    assert math.isclose(bb.predict_score(999, 999), mu, abs_tol=1e-9)
+
+    cfg = load_config(env={}, load_dotenv_files=False)
+    assert bb.get_hyperparams() == cfg.get_model_hyperparams("baseline_bias")
+
+
+def test_baseline_bias_deduplicates_pairs_handles_empty_ratings_and_fit_guard():
+    unfitted = BaselineBiasRecommender()
+    with pytest.raises(RuntimeError, match="must be fitted"):
+        unfitted.predict_score(1, 1)
+
+    with pytest.raises(ValueError):
+        BaselineBiasRecommender(lambda_item=-1.0)
+    with pytest.raises(ValueError):
+        BaselineBiasRecommender(n_iters=0)
+
+    empty_ratings = pd.DataFrame(columns=["user_id", "movie_id", "rating"])
+    movies = pd.DataFrame([{"id": 10}])
+    bb_empty = BaselineBiasRecommender().fit(empty_ratings, movies)
+    assert bb_empty.total_ratings == 0
+    assert bb_empty.global_mean == 3.0
+    assert bb_empty.bayesian_avgs[10] == 3.0
+    assert bb_empty.predict_score(1, 10) == 3.0
+
+    dup_ratings = pd.DataFrame([
+        {"user_id": 1, "movie_id": 1, "rating": 1.0},
+        {"user_id": 1, "movie_id": 1, "rating": 5.0},
+    ])
+    bb_dup = BaselineBiasRecommender().fit(dup_ratings, pd.DataFrame([{"id": 1}]))
+    assert bb_dup.total_ratings == 1
+    assert bb_dup.global_mean == 5.0
+    assert bb_dup.user_counts[1] == 1
