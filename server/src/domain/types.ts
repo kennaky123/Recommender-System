@@ -158,6 +158,9 @@ export interface RecommendedMovieDTO extends MovieDTO {
   lastEpisode?: number;
   communityRating: number;
   ratingCount: number;
+  sessionId?: string;
+  impressionId?: number;
+  explanationCode?: ExplanationCode;
 }
 
 export interface RecommendationFeedDTO {
@@ -170,6 +173,8 @@ export interface RecommendationFeedDTO {
   } | null;
   continueWatching: RecommendedMovieDTO[];
   myList: RecommendedMovieDTO[];
+  hiddenGems: RecommendedMovieDTO[];
+  onboardingRequired?: boolean;
   storageMode: 'postgres' | 'memory-fallback';
   tmdbEnabled: boolean;
   engineStats: {
@@ -182,6 +187,32 @@ export interface RecommendationFeedDTO {
       popularityPrior: number;
     };
   };
+}
+
+export interface RecommendationContextInput {
+  clientHour?: number;
+  device?: PlaybackDevice;
+  isAuthenticated?: boolean;
+}
+
+export interface CritiqueRequestInput {
+  userId?: number;
+  baseMovieId?: number;
+  genre?: string;
+  mood?: MoodTag;
+  maxRuntimeMinutes?: number;
+  minYear?: number;
+  preferHiddenGem?: boolean;
+  limit?: number;
+  clientHour?: number;
+  device?: PlaybackDevice;
+}
+
+export interface CritiqueResponseDTO {
+  sessionId: string;
+  items: RecommendedMovieDTO[];
+  relaxedConstraints: string[];
+  totalMatchedBeforeRelax: number;
 }
 
 export interface SearchPaginatedParams {

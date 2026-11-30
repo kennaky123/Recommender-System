@@ -38,6 +38,14 @@ test('GET /api/recommendations returns 400 for live/audio and 200 for home/films
     async getSimilarMedia() {
       return [];
     },
+    async critiqueRecommendations() {
+      return {
+        sessionId: '00000000-0000-4000-8000-000000000000',
+        items: [],
+        relaxedConstraints: [],
+        totalMatchedBeforeRelax: 0,
+      };
+    },
   };
 
   const app = express();

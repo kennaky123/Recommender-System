@@ -65,6 +65,12 @@ export const moodTagSchema = z.enum([
 
 export const navCategorySchema = z.enum(['home', 'films', 'shows']);
 
+export const playbackDeviceSchema = z.enum([
+  'CABIN DISPLAY 8K',
+  'CREW TABLET',
+  'SPACE-X VR HEADSET',
+]);
+
 export const catalogCategorySchema = z.enum(['all', 'films', 'shows']);
 export const mediaTypeFilterSchema = z.enum(['all', 'movie', 'tv']);
 export const catalogSortSchema = z.enum(['popular', 'newest', 'title']);
@@ -214,6 +220,42 @@ export const recommendationsQuerySchema = z.object({
   userId: optionalPositiveInt(1),
   mood: optionalEnum(moodTagSchema, 'all'),
   category: optionalEnum(navCategorySchema, 'home'),
+  clientHour: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(0).max(23).optional()
+  ),
+  device: z.preprocess(emptyToUndefined, playbackDeviceSchema.optional()),
+});
+
+export const critiqueBodySchema = z.object({
+  userId: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().positive().optional()
+  ),
+  baseMovieId: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().positive().optional()
+  ),
+  genre: z.preprocess(
+    emptyToUndefined,
+    z.string().trim().min(1).max(60).optional()
+  ),
+  mood: z.preprocess(emptyToUndefined, moodTagSchema.optional()),
+  maxRuntimeMinutes: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(45).max(240).optional()
+  ),
+  minYear: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(1950).max(2030).optional()
+  ),
+  preferHiddenGem: z.preprocess(emptyToUndefined, z.boolean().optional()),
+  limit: optionalPositiveInt(12, 24),
+  clientHour: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(0).max(23).optional()
+  ),
+  device: z.preprocess(emptyToUndefined, playbackDeviceSchema.optional()),
 });
 
 export const userIdParamSchema = z.object({
