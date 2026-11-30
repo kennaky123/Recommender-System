@@ -205,8 +205,11 @@ export class HybridRecommendationService
       ...(feed.becauseYouWatched?.items ?? []),
       ...feed.popularSuggestions,
       ...feed.myList,
-    ];
-    const hydratedList = await resolver.hydrateItems(allFeedItems, persist);
+    ].filter((m): m is RecommendedMovieDTO => Boolean(m));
+    const hydratedList =
+      allFeedItems.length > 0
+        ? await resolver.hydrateItems(allFeedItems, persist)
+        : [];
     const urlById = new Map(hydratedList.map((m) => [m.id, m.backdropUrl]));
     const applyUrl = (m: RecommendedMovieDTO): RecommendedMovieDTO => {
       const nextUrl = urlById.get(m.id);
@@ -217,7 +220,9 @@ export class HybridRecommendationService
 
     return {
       ...feed,
-      heroFeatured: applyUrl(feed.heroFeatured),
+      heroFeatured: feed.heroFeatured
+        ? applyUrl(feed.heroFeatured)
+        : feed.heroFeatured,
       continueWatching: feed.continueWatching.map(applyUrl),
       newForYou: feed.newForYou.map(applyUrl),
       becauseYouWatched: feed.becauseYouWatched

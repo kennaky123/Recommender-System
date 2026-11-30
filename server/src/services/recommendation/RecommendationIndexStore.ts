@@ -209,16 +209,31 @@ export class RecommendationIndexStore {
       if (!addId(movieId)) break;
     }
 
-    // (b) Precomputed item_similarities neighbors of liked items (rating >= 3.5)
-    if (artifacts?.itemSimilarities && candidateIds.size < maxCandidates) {
-      for (const [movieId, rating] of userRatings.entries()) {
-        if (rating < 3.5) continue;
+    const budget = Math.max(0, maxCandidates - candidateIds.size);
+    const nbrCap = Math.floor(budget * 0.35);
+    const prefCap = Math.floor(budget * 0.2);
+    const popCap = Math.floor(budget * 0.2);
+    const ltCap = Math.min(250, Math.floor(budget * 0.15));
+    const tvCap = Math.floor(budget * 0.05);
+
+    // (b) Precomputed item_similarities neighbors of liked items (rating >= 3.5), highest rated first
+    if (artifacts?.itemSimilarities && nbrCap > 0 && candidateIds.size < maxCandidates) {
+      const likedEntries = Array.from(userRatings.entries())
+        .filter(([, rating]) => rating >= 3.5)
+        .sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+
+      let nbrAdded = 0;
+      for (const [movieId] of likedEntries) {
+        if (nbrAdded >= nbrCap || candidateIds.size >= maxCandidates) break;
         const nbrs = artifacts.itemSimilarities.get(movieId);
         if (!nbrs) continue;
         for (const nbr of nbrs) {
-          if (!addId(nbr.neighborMovieId)) break;
+          if (nbrAdded >= nbrCap || candidateIds.size >= maxCandidates) break;
+          if (!candidateIds.has(nbr.neighborMovieId) && snapshot.mediaById.has(nbr.neighborMovieId)) {
+            addId(nbr.neighborMovieId);
+            nbrAdded += 1;
+          }
         }
-        if (candidateIds.size >= maxCandidates) break;
       }
     }
 
@@ -235,7 +250,6 @@ export class RecommendationIndexStore {
     const prefMoods = new Set(
       user.profile.preferredMoods.map((m) => m.toLowerCase())
     );
-    const prefCap = Math.max(1, Math.floor(maxCandidates * 0.5));
     let prefAdded = 0;
     for (const m of catalogByBayesian) {
       if (candidateIds.size >= maxCandidates || prefAdded >= prefCap) break;
@@ -255,27 +269,42 @@ export class RecommendationIndexStore {
     }
 
     // (d) Top popular items
+    let popAdded = 0;
     for (const id of snapshot.topPopularIds) {
-      if (!addId(id)) break;
+      if (popAdded >= popCap || candidateIds.size >= maxCandidates) break;
+      if (!candidateIds.has(id) && snapshot.mediaById.has(id)) {
+        addId(id);
+        popAdded += 1;
+      }
     }
 
-    // (e) Long-tail quality items (up to 250)
+    // (e) Long-tail quality items
     let longTailAdded = 0;
     for (const id of snapshot.longTailIds) {
-      if (longTailAdded >= 250 || candidateIds.size >= maxCandidates) break;
-      if (!candidateIds.has(id)) {
+      if (longTailAdded >= ltCap || candidateIds.size >= maxCandidates) break;
+      if (!candidateIds.has(id) && snapshot.mediaById.has(id)) {
         addId(id);
         longTailAdded += 1;
       }
     }
 
     // (f) TV series
+    let tvAdded = 0;
     for (const m of catalogByBayesian) {
-      if (candidateIds.size >= maxCandidates) break;
-      if (m.mediaType === 'tv') addId(m.id);
+      if (tvAdded >= tvCap || candidateIds.size >= maxCandidates) break;
+      if (m.mediaType === 'tv' && !candidateIds.has(m.id)) {
+        addId(m.id);
+        tvAdded += 1;
+      }
     }
 
-    // (g) Remaining catalog sorted by bayesian DESC, id ASC
+    // (g) Remaining popular, long-tail, and catalog items sorted by bayesian DESC, id ASC
+    for (const id of snapshot.topPopularIds) {
+      if (!addId(id)) break;
+    }
+    for (const id of snapshot.longTailIds) {
+      if (!addId(id)) break;
+    }
     for (const m of catalogByBayesian) {
       if (!addId(m.id)) break;
     }

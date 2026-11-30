@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MovieEntity } from '../../../domain/MovieEntity';
 import { NullModelArtifactRepository, createEmptyArtifactSnapshot } from '../../../repositories/ModelArtifactRepository';
+import { ArtworkResolverService } from '../../ArtworkResolverService';
 import { BaselineBiasStrategy } from '../BaselineBiasStrategy';
 import { ContextAwareStrategy } from '../ContextAwareStrategy';
 import { FunkSvdStrategy } from '../FunkSvdStrategy';
@@ -37,8 +38,11 @@ function makeMovie(id: number, title: string, genre: string): MovieEntity {
   });
 }
 
-function buildService(artifactStore: ModelArtifactStore) {
-  const movies = [
+function buildService(
+  artifactStore: ModelArtifactStore,
+  options: { withArtworkResolver?: boolean; movies?: MovieEntity[] } = {}
+) {
+  const movies = options.movies ?? [
     makeMovie(101, 'Starfall', 'Sci-Fi'),
     makeMovie(102, 'Orbit', 'Sci-Fi'),
     makeMovie(103, 'Laugh Track', 'Comedy'),
@@ -71,8 +75,15 @@ function buildService(artifactStore: ModelArtifactStore) {
     explainer,
   });
 
+  const externalProvider = {
+    isConfigured: () => false,
+    searchMulti: async () => ({ items: [], total: 0, totalPages: 1 }),
+    fetchPopular: async () => ({ items: [], total: 0, totalPages: 1 }),
+    enrichMedia: async (entity: MovieEntity) => entity,
+  };
+
   return new HybridRecommendationService({
-    storageStatus: { getStorageMode: () => 'memory-fallback', getCatalogCounts: async () => ({ movieCount: 3, ratingCount: 1 }) },
+    storageStatus: { getStorageMode: () => 'memory-fallback', getCatalogCounts: async () => ({ movieCount: movies.length, ratingCount: 1 }) },
     ratingRepo,
     watchlistRepo: { getWatchlist: async () => [], toggleWatchlist: async () => true },
     watchHistoryRepo: { getWatchHistory: async () => [], upsertWatchProgress: async () => { throw new Error('unused'); } },
@@ -87,17 +98,15 @@ function buildService(artifactStore: ModelArtifactStore) {
         preferredMoods: ['mind-bending'],
       }),
     },
-    externalProvider: {
-      isConfigured: () => false,
-      searchMulti: async () => ({ items: [], total: 0, totalPages: 1 }),
-      fetchPopular: async () => ({ items: [], total: 0, totalPages: 1 }),
-      enrichMedia: async (entity) => entity,
-    },
+    externalProvider,
     indexStore: new RecommendationIndexStore(catalogRepo, ratingRepo),
     artifactStore,
     orchestrator,
     explainer,
     assembler: new RecommendationFeedAssembler(),
+    artworkResolver: options.withArtworkResolver
+      ? new ArtworkResolverService(externalProvider)
+      : undefined,
   });
 }
 
@@ -127,4 +136,17 @@ test('HybridRecommendationService generates natural-reason feed in both Domain B
   for (const item of feedActive.newForYou) {
     assert.doesNotMatch(item.matchReason, JARGON_RE);
   }
+});
+
+test('HybridRecommendationService handles empty category pool with artworkResolver without throwing on undefined heroFeatured', async () => {
+  const fallbackStore = new ModelArtifactStore(new NullModelArtifactRepository(), {
+    logger: { warn: () => {} },
+  });
+  const feedShows = await buildService(fallbackStore, { withArtworkResolver: true }).generateFeed(
+    1,
+    'all',
+    'shows'
+  );
+  assert.equal(feedShows.newForYou.length, 0);
+  assert.equal(feedShows.heroFeatured, undefined);
 });
