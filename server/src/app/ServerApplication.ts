@@ -5,6 +5,7 @@ import { IAppConfig } from '../config/IConfig';
 import { BaseController } from '../controllers/BaseController';
 import { AuthController } from '../controllers/AuthController';
 import { HealthController } from '../controllers/HealthController';
+import { InternalController } from '../controllers/InternalController';
 import { MovieController } from '../controllers/MovieController';
 import { RecommendationController } from '../controllers/RecommendationController';
 import { UserController } from '../controllers/UserController';
@@ -14,6 +15,11 @@ import { DatabaseSeeder } from '../repositories/DatabaseSeeder';
 import { DrizzleMediaRepository } from '../repositories/DrizzleMediaRepository';
 import { IMediaRepository } from '../repositories/IMediaRepository';
 import { InMemoryMediaRepository } from '../repositories/InMemoryMediaRepository';
+import { IModelArtifactRepository } from '../repositories/interfaces/RepositoryInterfaces';
+import {
+  ModelArtifactRepository,
+  NullModelArtifactRepository,
+} from '../repositories/ModelArtifactRepository';
 import { AuthService } from '../services/auth/AuthService';
 import { BcryptPasswordHasher } from '../services/auth/BcryptPasswordHasher';
 import { JwtTokenProvider } from '../services/auth/JwtTokenProvider';
@@ -23,6 +29,7 @@ import { CollaborativeStrategy } from '../services/recommendation/CollaborativeS
 import { ContentBasedStrategy } from '../services/recommendation/ContentBasedStrategy';
 import { HybridRecommendationService } from '../services/recommendation/HybridRecommendationService';
 import { MatchReasonExplainer } from '../services/recommendation/MatchReasonExplainer';
+import { ModelArtifactStore } from '../services/recommendation/ModelArtifactStore';
 import { MoodBoostStrategy } from '../services/recommendation/MoodBoostStrategy';
 import { PopularityPriorStrategy } from '../services/recommendation/PopularityPriorStrategy';
 import { RecommendationFeedAssembler } from '../services/recommendation/RecommendationFeedAssembler';
@@ -48,7 +55,10 @@ export class ServerApplication {
     this.app.use(express.json());
   }
 
-  private async initializeRepository(): Promise<IMediaRepository> {
+  private async initializeRepository(): Promise<{
+    repository: IMediaRepository;
+    artifactRepo: IModelArtifactRepository;
+  }> {
     const db = DatabaseConnection.getInstance(this.config);
     const seeder = new DatabaseSeeder(db);
     try {
@@ -56,12 +66,18 @@ export class ServerApplication {
       await seeder.applySchema();
       await seeder.seedDefaultsIfEmpty();
       console.log('[DB] Connected to PostgreSQL via DrizzleMediaRepository (Drizzle ORM).');
-      return new DrizzleMediaRepository(db);
+      return {
+        repository: new DrizzleMediaRepository(db),
+        artifactRepo: new ModelArtifactRepository(db),
+      };
     } catch (err) {
       console.warn(
         `[DB] PostgreSQL unavailable (${(err as Error).message}). Using InMemoryMediaRepository.`
       );
-      return new InMemoryMediaRepository();
+      return {
+        repository: new InMemoryMediaRepository(),
+        artifactRepo: new NullModelArtifactRepository(),
+      };
     }
   }
 
@@ -72,7 +88,8 @@ export class ServerApplication {
   }
 
   public async start(): Promise<void> {
-    const repository = await this.initializeRepository();
+    const { repository, artifactRepo } = await this.initializeRepository();
+    const artifactStore = new ModelArtifactStore(artifactRepo);
     const externalProvider = new TmdbApiClient(this.config);
     const artworkResolver = new ArtworkResolverService(externalProvider);
 
@@ -138,6 +155,7 @@ export class ServerApplication {
       new MovieController(catalogService),
       new RecommendationController(recommender),
       new UserController(userService, authMiddleware),
+      new InternalController(artifactStore, recommender, authMiddleware),
     ]);
 
     this.app.listen(this.config.port, () => {
