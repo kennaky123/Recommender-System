@@ -75,3 +75,82 @@ export interface IAuthUserRepository {
     avatarUrl: string;
   }): Promise<AuthUserRecord>;
 }
+
+export const MODEL_TYPES = [
+  'baseline_bias',
+  'user_knn',
+  'item_knn',
+  'funk_svd',
+  'slope_one',
+  'tfidf_cb',
+] as const;
+
+export type ModelType = (typeof MODEL_TYPES)[number];
+
+export interface GlobalModelStatsRecord {
+  globalMean: number;
+  totalRatings: number;
+  bayesianM: number;
+}
+
+export interface UserBiasRecord {
+  userMean: number;
+  userBias: number;
+  ratingCount: number;
+}
+
+export interface ItemBiasRecord {
+  itemMean: number;
+  itemBias: number;
+  ratingCount: number;
+}
+
+export type UserFactorRecord = UserBiasRecord & {
+  latentFactors: Float32Array | null;
+};
+
+export type ItemFactorRecord = ItemBiasRecord & {
+  latentFactors: Float32Array | null;
+};
+
+export interface ItemSimilarityNeighbor {
+  neighborMovieId: number;
+  similarityScore: number;
+  coRatingCount: number;
+  rankOrder: number;
+}
+
+export interface SlopeOneDeviation {
+  neighborMovieId: number;
+  dev: number;
+  coRatingCount: number;
+  rankOrder: number;
+}
+
+export interface UserSimilarityNeighbor {
+  neighborUserId: number;
+  similarityScore: number;
+  coRatingCount: number;
+  rankOrder: number;
+}
+
+export interface ModelArtifactSnapshot {
+  loadedAt: number;
+  isReady: boolean;
+  activeVersions: Partial<Record<ModelType, string>>;
+  activeVersionIds: Partial<Record<ModelType, number>>;
+  globalStats: GlobalModelStatsRecord | null;
+  svdGlobalStats: GlobalModelStatsRecord | null;
+  baselineUserBiases: Map<number, UserBiasRecord>;
+  baselineItemBiases: Map<number, ItemBiasRecord>;
+  userFactors: Map<number, UserFactorRecord>;
+  itemFactors: Map<number, ItemFactorRecord>;
+  itemSimilarities: Map<number, ItemSimilarityNeighbor[]>;
+  slopeOneDevs: Map<number, SlopeOneDeviation[]>;
+  userSimilarities: Map<number, UserSimilarityNeighbor[]>;
+  tfidfTerms: Map<number, Map<string, number>>;
+}
+
+export interface IModelArtifactRepository {
+  loadActiveSnapshot(): Promise<ModelArtifactSnapshot | null>;
+}
