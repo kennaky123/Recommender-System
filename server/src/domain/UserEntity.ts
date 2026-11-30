@@ -50,12 +50,35 @@ export class UserEntity {
     return this.ratingMap.get(movieId);
   }
 
+  public getRatingsMap(): Map<number, number> {
+    return new Map(this.ratingMap);
+  }
+
+  public getMeanRating(): number | undefined {
+    if (this.ratings.length === 0) return undefined;
+    let sum = 0;
+    for (const r of this.ratings) sum += r.rating;
+    return sum / this.ratings.length;
+  }
+
   public isInWatchlist(movieId: number): boolean {
     return this.watchlistSet.has(movieId);
   }
 
   public getWatchProgress(movieId: number): WatchProgressRecord | undefined {
     return this.historyMap.get(movieId);
+  }
+
+  public getTopLikedAnchorMovieId(minRating = 4.0): number | undefined {
+    const liked = this.ratings.filter((r) => r.rating >= minRating);
+    if (liked.length === 0) return undefined;
+    liked.sort(
+      (a, b) =>
+        b.rating - a.rating ||
+        b.ratedAt.localeCompare(a.ratedAt) ||
+        a.movieId - b.movieId
+    );
+    return liked[0]?.movieId;
   }
 
   public getTopAnchorMovieId(fallbackId = 11): number {

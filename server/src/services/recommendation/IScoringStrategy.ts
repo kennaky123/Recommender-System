@@ -1,11 +1,53 @@
 import { MediaEntity } from '../../domain/MediaEntity';
-import { MoodTag } from '../../domain/types';
+import {
+  ExplanationCode,
+  MoodTag,
+  PlaybackDevice,
+  TimeBucket,
+} from '../../domain/types';
 import { SeedPreferenceItem, UserEntity } from '../../domain/UserEntity';
+import { ModelArtifactSnapshot } from '../../repositories/interfaces/RepositoryInterfaces';
+
+export const RATING_MIN = 0.5;
+export const RATING_MAX = 5.0;
+
+export function clipRating(score: number): number {
+  if (!Number.isFinite(score)) return 3.0;
+  return Math.max(RATING_MIN, Math.min(RATING_MAX, score));
+}
+
+export function normalizeRatingScore(predictedRating: number): number {
+  const clipped = clipRating(predictedRating);
+  return (clipped - RATING_MIN) / (RATING_MAX - RATING_MIN);
+}
+
+export function resolveTimeBucket(clientHour: number): TimeBucket {
+  const hour = Number.isFinite(clientHour)
+    ? ((Math.floor(clientHour) % 24) + 24) % 24
+    : new Date().getHours();
+  if (hour >= 5 && hour <= 11) return 'morning';
+  if (hour >= 12 && hour <= 17) return 'afternoon';
+  if (hour >= 18 && hour <= 21) return 'evening';
+  return 'late_night';
+}
 
 export interface MediaRatingStats {
   avg: number;
   count: number;
   bayesian: number;
+}
+
+export interface ScoringContextPayload {
+  timeBucket: TimeBucket;
+  clientHour: number;
+  device: PlaybackDevice;
+  mood: MoodTag;
+}
+
+export interface FoldedSvdUserState {
+  userBias: number;
+  latentFactors: Float32Array;
+  folded: boolean;
 }
 
 export interface ScoringContext {
@@ -17,10 +59,26 @@ export interface ScoringContext {
   featureVectors: Map<number, Map<string, number>>;
   itemVectors: Map<number, Map<number, number>>;
   avgMap: Map<number, MediaRatingStats>;
+  artifacts: ModelArtifactSnapshot;
+  contextPayload: ScoringContextPayload;
+  userRatingsMap: Map<number, number>;
+  userMean?: number;
+  itemRatings: Map<number, Map<number, number>>;
+  userMeans: Map<number, number>;
+  globalMean: number;
+  mediaById?: Map<number, MediaEntity>;
+  svdFoldedUserCache?: Map<number, FoldedSvdUserState>;
+  tfidfUserProfileCache?: Map<number, Map<string, number>>;
 }
 
 export interface StrategyScoreResult {
   score: number;
+  rawPredictedRating?: number;
+  explanationCode?: ExplanationCode;
+  anchorTitle?: string;
+  sharedGenre?: string;
+  genre?: string;
+  communityRating?: number;
   reason?: string;
   boost?: boolean;
 }
@@ -55,5 +113,17 @@ export class VectorMath {
       }
     }
     return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  }
+
+  public static dotFloat32(
+    a: ArrayLike<number>,
+    b: ArrayLike<number>
+  ): number {
+    const len = Math.min(a.length, b.length);
+    let sum = 0;
+    for (let i = 0; i < len; i += 1) {
+      sum += a[i] * b[i];
+    }
+    return sum;
   }
 }

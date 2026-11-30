@@ -415,6 +415,7 @@ export class DrizzleMediaRepository implements IMediaRepository {
       progressPercent: toNumber(r.progressPercent, 0),
       lastSeason: r.lastSeason ?? 1,
       lastEpisode: r.lastEpisode ?? 1,
+      completed: Boolean(r.completed),
       updatedAt: (r.updatedAt ?? new Date()).toISOString(),
     }));
   }
@@ -463,6 +464,7 @@ export class DrizzleMediaRepository implements IMediaRepository {
       progressPercent: toNumber(r.progressPercent, 0),
       lastSeason: r.lastSeason ?? 1,
       lastEpisode: r.lastEpisode ?? 1,
+      completed: Boolean(r.completed),
       updatedAt: (r.updatedAt ?? now).toISOString(),
     };
   }

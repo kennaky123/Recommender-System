@@ -16,6 +16,19 @@ export type MoodTag =
 export type UserRole = 'user' | 'researcher' | 'admin';
 export type NavCategory = 'home' | 'films' | 'shows';
 export type CatalogSort = 'popular' | 'newest' | 'title';
+export type TimeBucket = 'morning' | 'afternoon' | 'evening' | 'late_night';
+export type PlaybackDevice =
+  | 'CABIN DISPLAY 8K'
+  | 'CREW TABLET'
+  | 'SPACE-X VR HEADSET';
+export type ExplanationCode =
+  | 'BECAUSE_RATED_HIGH'
+  | 'PEERS_SIMILAR_TASTE'
+  | 'ONBOARDING_MATCH'
+  | 'CONTEXT_LATE_NIGHT'
+  | 'CONTEXT_CABIN_8K'
+  | 'HIDDEN_GEM_DISCOVERY'
+  | 'POPULAR_BASELINE';
 
 const VALID_MOOD_TAGS = new Set<MoodTag>([
   'all',
@@ -131,6 +144,7 @@ export interface WatchProgressRecord {
   progressPercent: number;
   lastSeason: number;
   lastEpisode: number;
+  completed?: boolean;
   updatedAt: string;
 }
 

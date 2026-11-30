@@ -4,6 +4,7 @@ import { UserEntity } from '../../domain/UserEntity';
 import {
   IMediaCatalogRepository,
   IRatingRepository,
+  ModelArtifactSnapshot,
 } from '../../repositories/interfaces/RepositoryInterfaces';
 import { MediaRatingStats } from './IScoringStrategy';
 
@@ -16,6 +17,10 @@ export interface RecommendationIndexSnapshot {
   avgMap: Map<number, MediaRatingStats>;
   topPopularIds: number[];
   totalRatings: number;
+  globalMean: number;
+  itemRatings: Map<number, Map<number, number>>;
+  userMeans: Map<number, number>;
+  longTailIds: number[];
 }
 
 /**
@@ -60,15 +65,23 @@ export class RecommendationIndexStore {
     }
 
     const itemVectors = new Map<number, Map<number, number>>();
+    const itemRatings = new Map<number, Map<number, number>>();
     const grouped = new Map<number, { sum: number; count: number }>();
+    const userGrouped = new Map<number, { sum: number; count: number }>();
     let totalSum = 0;
 
     for (const r of allRatings) {
       totalSum += r.rating;
+
       const entry = grouped.get(r.movieId) ?? { sum: 0, count: 0 };
       entry.sum += r.rating;
       entry.count += 1;
       grouped.set(r.movieId, entry);
+
+      const uEntry = userGrouped.get(r.userId) ?? { sum: 0, count: 0 };
+      uEntry.sum += r.rating;
+      uEntry.count += 1;
+      userGrouped.set(r.userId, uEntry);
 
       let vec = itemVectors.get(r.movieId);
       if (!vec) {
@@ -76,9 +89,22 @@ export class RecommendationIndexStore {
         itemVectors.set(r.movieId, vec);
       }
       vec.set(r.userId, r.rating - 3.0);
+
+      let rawVec = itemRatings.get(r.movieId);
+      if (!rawVec) {
+        rawVec = new Map<number, number>();
+        itemRatings.set(r.movieId, rawVec);
+      }
+      rawVec.set(r.userId, r.rating);
     }
 
-    const globalMean = allRatings.length > 0 ? totalSum / allRatings.length : 3.8;
+    const userMeans = new Map<number, number>();
+    for (const [uid, uEntry] of userGrouped.entries()) {
+      userMeans.set(uid, uEntry.sum / uEntry.count);
+    }
+
+    const globalMean =
+      allRatings.length > 0 ? totalSum / allRatings.length : 3.5;
     const mPrior = 10;
     const avgMap = new Map<number, MediaRatingStats>();
 
@@ -101,9 +127,40 @@ export class RecommendationIndexStore {
         const sb = avgMap.get(b.id)!;
         const scoreA = sa.bayesian + (sa.count >= 15 ? 0.35 : 0);
         const scoreB = sb.bayesian + (sb.count >= 15 ? 0.35 : 0);
-        return scoreB - scoreA;
+        return scoreB - scoreA || a.id - b.id;
       })
       .slice(0, 260)
+      .map((m) => m.id);
+
+    const ratedCounts = Array.from(grouped.values())
+      .map((e) => e.count)
+      .filter((c) => c > 0)
+      .sort((a, b) => a - b);
+
+    let medianRatingCount = 0;
+    if (ratedCounts.length > 0) {
+      const mid = Math.floor(ratedCounts.length / 2);
+      medianRatingCount =
+        ratedCounts.length % 2 === 1
+          ? ratedCounts[mid]
+          : (ratedCounts[mid - 1] + ratedCounts[mid]) / 2;
+    }
+
+    const longTailIds = mediaList
+      .filter((m) => {
+        const st = avgMap.get(m.id);
+        return (
+          st !== undefined &&
+          st.count > 0 &&
+          st.count <= medianRatingCount &&
+          st.bayesian >= 3.7
+        );
+      })
+      .sort((a, b) => {
+        const ba = avgMap.get(a.id)!.bayesian;
+        const bb = avgMap.get(b.id)!.bayesian;
+        return bb - ba || a.id - b.id;
+      })
       .map((m) => m.id);
 
     this.snapshot = {
@@ -115,6 +172,10 @@ export class RecommendationIndexStore {
       avgMap,
       topPopularIds,
       totalRatings: allRatings.length,
+      globalMean,
+      itemRatings,
+      userMeans,
+      longTailIds,
     };
 
     return this.snapshot;
@@ -123,26 +184,100 @@ export class RecommendationIndexStore {
   public selectCandidateMedia(
     snapshot: RecommendationIndexSnapshot,
     user: UserEntity,
-    mood: MoodTag
+    mood: MoodTag,
+    artifacts?: ModelArtifactSnapshot,
+    maxCandidates = 1000
   ): MediaEntity[] {
     const candidateIds = new Set<number>();
+    const addId = (id: number): boolean => {
+      if (candidateIds.size >= maxCandidates) return false;
+      if (!snapshot.mediaById.has(id)) return true;
+      candidateIds.add(id);
+      return candidateIds.size < maxCandidates;
+    };
 
-    for (const m of snapshot.mediaList) {
-      if (m.id <= 16 || m.mediaType === 'tv') candidateIds.add(m.id);
-      if (mood !== 'all' && m.matchesMood(mood) && candidateIds.size < 360) {
-        candidateIds.add(m.id);
+    const userRatings = user.getRatingsMap();
+
+    // (a) User watchlist, watch history, and explicit ratings
+    for (const id of user.watchlistIds) {
+      if (!addId(id)) break;
+    }
+    for (const h of user.historyRecords) {
+      if (!addId(h.movieId)) break;
+    }
+    for (const movieId of userRatings.keys()) {
+      if (!addId(movieId)) break;
+    }
+
+    // (b) Precomputed item_similarities neighbors of liked items (rating >= 3.5)
+    if (artifacts?.itemSimilarities && candidateIds.size < maxCandidates) {
+      for (const [movieId, rating] of userRatings.entries()) {
+        if (rating < 3.5) continue;
+        const nbrs = artifacts.itemSimilarities.get(movieId);
+        if (!nbrs) continue;
+        for (const nbr of nbrs) {
+          if (!addId(nbr.neighborMovieId)) break;
+        }
+        if (candidateIds.size >= maxCandidates) break;
       }
     }
-    for (const id of snapshot.topPopularIds) candidateIds.add(id);
-    for (const id of user.watchlistIds) candidateIds.add(id);
-    for (const h of user.historyRecords) candidateIds.add(h.movieId);
-    for (const m of snapshot.mediaList) {
-      if (user.getRatingFor(m.id) !== undefined) candidateIds.add(m.id);
+
+    const catalogByBayesian = [...snapshot.mediaList].sort((a, b) => {
+      const ba = snapshot.avgMap.get(a.id)?.bayesian ?? 0;
+      const bb = snapshot.avgMap.get(b.id)?.bayesian ?? 0;
+      return bb - ba || a.id - b.id;
+    });
+
+    // (c) Preference/mood matches ordered by Bayesian prior so quality/long-tail items aren't starved
+    const prefGenres = new Set(
+      user.profile.preferredGenres.map((g) => g.toLowerCase())
+    );
+    const prefMoods = new Set(
+      user.profile.preferredMoods.map((m) => m.toLowerCase())
+    );
+    const prefCap = Math.max(1, Math.floor(maxCandidates * 0.5));
+    let prefAdded = 0;
+    for (const m of catalogByBayesian) {
+      if (candidateIds.size >= maxCandidates || prefAdded >= prefCap) break;
+      const matchesMood = mood !== 'all' && m.matchesMood(mood);
+      const matchesPrefGenre = m.genres.some((g) =>
+        prefGenres.has(g.toLowerCase())
+      );
+      const matchesPrefMood = m.moods.some((md) =>
+        prefMoods.has(md.toLowerCase())
+      );
+      if (matchesMood || matchesPrefGenre || matchesPrefMood) {
+        if (!candidateIds.has(m.id)) {
+          addId(m.id);
+          prefAdded += 1;
+        }
+      }
     }
-    for (const m of snapshot.mediaList) {
-      if (candidateIds.size >= 450) break;
-      const st = snapshot.avgMap.get(m.id);
-      if (st && st.count >= 20 && st.avg >= 3.9) candidateIds.add(m.id);
+
+    // (d) Top popular items
+    for (const id of snapshot.topPopularIds) {
+      if (!addId(id)) break;
+    }
+
+    // (e) Long-tail quality items (up to 250)
+    let longTailAdded = 0;
+    for (const id of snapshot.longTailIds) {
+      if (longTailAdded >= 250 || candidateIds.size >= maxCandidates) break;
+      if (!candidateIds.has(id)) {
+        addId(id);
+        longTailAdded += 1;
+      }
+    }
+
+    // (f) TV series
+    for (const m of catalogByBayesian) {
+      if (candidateIds.size >= maxCandidates) break;
+      if (m.mediaType === 'tv') addId(m.id);
+    }
+
+    // (g) Remaining catalog sorted by bayesian DESC, id ASC
+    for (const m of catalogByBayesian) {
+      if (!addId(m.id)) break;
     }
 
     return Array.from(candidateIds)
