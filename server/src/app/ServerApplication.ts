@@ -25,15 +25,19 @@ import { BcryptPasswordHasher } from '../services/auth/BcryptPasswordHasher';
 import { JwtTokenProvider } from '../services/auth/JwtTokenProvider';
 import { ArtworkResolverService } from '../services/ArtworkResolverService';
 import { CatalogService } from '../services/CatalogService';
-import { CollaborativeStrategy } from '../services/recommendation/CollaborativeStrategy';
-import { ContentBasedStrategy } from '../services/recommendation/ContentBasedStrategy';
+import { BaselineBiasStrategy } from '../services/recommendation/BaselineBiasStrategy';
+import { ContextAwareStrategy } from '../services/recommendation/ContextAwareStrategy';
+import { FunkSvdStrategy } from '../services/recommendation/FunkSvdStrategy';
 import { HybridRecommendationService } from '../services/recommendation/HybridRecommendationService';
+import { ItemKnnAdjustedStrategy } from '../services/recommendation/ItemKnnAdjustedStrategy';
 import { MatchReasonExplainer } from '../services/recommendation/MatchReasonExplainer';
 import { ModelArtifactStore } from '../services/recommendation/ModelArtifactStore';
-import { MoodBoostStrategy } from '../services/recommendation/MoodBoostStrategy';
-import { PopularityPriorStrategy } from '../services/recommendation/PopularityPriorStrategy';
 import { RecommendationFeedAssembler } from '../services/recommendation/RecommendationFeedAssembler';
 import { RecommendationIndexStore } from '../services/recommendation/RecommendationIndexStore';
+import { SlopeOneStrategy } from '../services/recommendation/SlopeOneStrategy';
+import { SwitchingHybridOrchestrator } from '../services/recommendation/SwitchingHybridOrchestrator';
+import { TfidfContentStrategy } from '../services/recommendation/TfidfContentStrategy';
+import { UserKnnStrategy } from '../services/recommendation/UserKnnStrategy';
 import { TmdbApiClient } from '../services/TmdbApiClient';
 import { UserActivityService } from '../services/UserActivityService';
 
@@ -97,6 +101,25 @@ export class ServerApplication {
     const explainer = new MatchReasonExplainer();
     const assembler = new RecommendationFeedAssembler();
 
+    const baseline = new BaselineBiasStrategy();
+    const funkSvd = new FunkSvdStrategy(baseline);
+    const itemKnn = new ItemKnnAdjustedStrategy(baseline);
+    const userKnn = new UserKnnStrategy(baseline);
+    const slopeOne = new SlopeOneStrategy(baseline);
+    const tfidf = new TfidfContentStrategy();
+    const context = new ContextAwareStrategy();
+
+    const orchestrator = new SwitchingHybridOrchestrator({
+      baseline,
+      funkSvd,
+      itemKnn,
+      userKnn,
+      slopeOne,
+      tfidf,
+      context,
+      explainer,
+    });
+
     const recommender = new HybridRecommendationService({
       storageStatus: repository,
       ratingRepo: repository,
@@ -105,16 +128,12 @@ export class ServerApplication {
       userProfileRepo: repository,
       externalProvider,
       indexStore,
+      artifactStore,
+      orchestrator,
       explainer,
       assembler,
       artworkResolver,
       catalogRepo: repository,
-      strategies: [
-        new ContentBasedStrategy(0.45),
-        new CollaborativeStrategy(0.45),
-        new PopularityPriorStrategy(0.1),
-        new MoodBoostStrategy(0.14),
-      ],
     });
 
     const catalogService = new CatalogService({

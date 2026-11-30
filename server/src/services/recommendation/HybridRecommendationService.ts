@@ -13,6 +13,7 @@ import {
   IUserProfileRepository,
   IWatchHistoryRepository,
   IWatchlistRepository,
+  ModelArtifactSnapshot,
 } from '../../repositories/interfaces/RepositoryInterfaces';
 import { IArtworkResolver } from '../ArtworkResolverService';
 import {
@@ -20,16 +21,19 @@ import {
   IRecommendationCacheInvalidator,
   IRecommendationService,
 } from '../interfaces/ServiceInterfaces';
-import { IScoringStrategy, ScoringContext } from './IScoringStrategy';
 import {
-  MatchReasonExplainer,
-  ScoredSignalContribution,
-} from './MatchReasonExplainer';
+  IScoringStrategy,
+  resolveTimeBucket,
+  ScoringContext,
+} from './IScoringStrategy';
+import { MatchReasonExplainer } from './MatchReasonExplainer';
+import { IModelArtifactStore } from './ModelArtifactStore';
 import { RecommendationFeedAssembler } from './RecommendationFeedAssembler';
 import {
   RecommendationIndexSnapshot,
   RecommendationIndexStore,
 } from './RecommendationIndexStore';
+import { SwitchingHybridOrchestrator } from './SwitchingHybridOrchestrator';
 
 export interface HybridRecommenderDeps {
   storageStatus: IStorageStatusProvider;
@@ -39,15 +43,18 @@ export interface HybridRecommenderDeps {
   userProfileRepo: IUserProfileRepository;
   externalProvider: IExternalMediaProvider;
   indexStore: RecommendationIndexStore;
+  artifactStore: IModelArtifactStore;
+  orchestrator: SwitchingHybridOrchestrator;
   explainer: MatchReasonExplainer;
   assembler: RecommendationFeedAssembler;
-  strategies: IScoringStrategy[];
+  strategies?: IScoringStrategy[];
   artworkResolver?: IArtworkResolver;
   catalogRepo?: IMediaCatalogRepository;
 }
 
 /**
- * Clean SOLID orchestrator coordinating IndexStore, ScoringStrategies, Explainer, and FeedAssembler.
+ * Clean SOLID orchestrator coordinating IndexStore, ModelArtifactStore,
+ * SwitchingHybridOrchestrator, Explainer, and FeedAssembler.
  */
 export class HybridRecommendationService
   implements IRecommendationService, IRecommendationCacheInvalidator
@@ -76,24 +83,15 @@ export class HybridRecommendationService
     candidate: MediaEntity,
     context: ScoringContext
   ): RecommendedMovieDTO {
-    const contributions: ScoredSignalContribution[] = [];
-    let hybrid = 0;
-
-    for (const strategy of this.deps.strategies) {
-      const result = strategy.score(candidate, context);
-      contributions.push({
-        weight: strategy.weight,
-        score: result.score,
-        reason: result.reason,
-        boost: result.boost,
-      });
-      hybrid += strategy.weight * result.score;
-    }
-
-    hybrid = Math.max(0, Math.min(1, hybrid));
-    const matchScore = Math.round(Math.max(72, Math.min(99, 68 + hybrid * 31)));
+    const scored = this.deps.orchestrator.scoreCandidate(
+      candidate,
+      context,
+      'switching'
+    );
+    const matchScore = Math.round(
+      Math.max(72, Math.min(99, 68 + scored.score * 31))
+    );
     const userRating = context.user.getRatingFor(candidate.id);
-    const matchReason = this.deps.explainer.explain(contributions, userRating);
 
     const stats = context.avgMap.get(candidate.id) ?? {
       avg: 4.0,
@@ -105,7 +103,7 @@ export class HybridRecommendationService
     return {
       ...candidate.toDTO(),
       matchScore,
-      matchReason,
+      matchReason: scored.matchReason,
       userRating,
       inMyList: context.user.isInWatchlist(candidate.id),
       progressPercent: hist?.progressPercent,
@@ -121,14 +119,16 @@ export class HybridRecommendationService
     mood: MoodTag = 'all',
     category: NavCategory = 'home'
   ): Promise<RecommendationFeedDTO> {
-    const [snapshot, user] = await Promise.all([
+    const [snapshot, artifacts, user] = await Promise.all([
       this.deps.indexStore.getSnapshot(),
+      this.deps.artifactStore.getSnapshot(),
       this.loadUserEntity(userId),
     ]);
 
-    const anchorId = user.getTopAnchorMovieId(11);
+    const anchorId = user.getTopLikedAnchorMovieId(4.0);
     const anchorMedia =
-      snapshot.mediaById.get(anchorId) ?? snapshot.mediaList[0];
+      anchorId !== undefined ? snapshot.mediaById.get(anchorId) : undefined;
+    const clientHour = new Date().getHours();
 
     const context: ScoringContext = {
       user,
@@ -139,12 +139,28 @@ export class HybridRecommendationService
       featureVectors: snapshot.featureVectors,
       itemVectors: snapshot.itemVectors,
       avgMap: snapshot.avgMap,
+      artifacts,
+      contextPayload: {
+        timeBucket: resolveTimeBucket(clientHour),
+        clientHour,
+        device: 'CABIN DISPLAY 8K',
+        mood,
+      },
+      userRatingsMap: user.getRatingsMap(),
+      userMean: user.getMeanRating(),
+      itemRatings: snapshot.itemRatings,
+      userMeans: snapshot.userMeans,
+      globalMean: artifacts.globalStats?.globalMean ?? snapshot.globalMean,
+      mediaById: snapshot.mediaById,
+      svdFoldedUserCache: new Map(),
+      tfidfUserProfileCache: new Map(),
     };
 
     const candidates = this.deps.indexStore.selectCandidateMedia(
       snapshot,
       user,
-      mood
+      mood,
+      artifacts
     );
     const scoredPool = candidates.map((m) => this.scoreCandidate(m, context));
 
@@ -167,7 +183,7 @@ export class HybridRecommendationService
       mood,
       category,
       snapshot,
-      strategies: this.deps.strategies,
+      strategies: this.deps.strategies ?? [],
       storageMode: this.deps.storageStatus.getStorageMode(),
       tmdbEnabled: this.deps.externalProvider.isConfigured(),
     });
@@ -220,15 +236,21 @@ export class HybridRecommendationService
     userId = 1,
     limit = 6
   ): Promise<RecommendedMovieDTO[]> {
-    const [snapshot, user] = await Promise.all([
+    const [snapshot, artifacts, user] = await Promise.all([
       this.deps.indexStore.getSnapshot(),
+      this.deps.artifactStore.getSnapshot(),
       this.loadUserEntity(userId),
     ]);
 
     const target = snapshot.mediaById.get(movieId);
     if (!target) return [];
 
-    const candidates = this.buildSimilarCandidatePool(target, snapshot, user);
+    const candidates = this.buildSimilarCandidatePool(
+      target,
+      snapshot,
+      user,
+      artifacts
+    );
     return this.deps.assembler.rankSimilarFromPool(
       target,
       candidates,
@@ -240,13 +262,15 @@ export class HybridRecommendationService
   private buildSimilarCandidatePool(
     target: MediaEntity,
     snapshot: RecommendationIndexSnapshot,
-    user: UserEntity
+    user: UserEntity,
+    artifacts: ModelArtifactSnapshot
   ): RecommendedMovieDTO[] {
     const candidates: RecommendedMovieDTO[] = [];
-    for (const m of snapshot.mediaList) {
-      if (m.id === target.id) continue;
-      const sharesGenre = m.genres.some((g) => target.genres.includes(g));
-      if (!sharesGenre && m.id > 16 && candidates.length > 250) continue;
+    const seen = new Set<number>([target.id]);
+
+    const pushMedia = (m: MediaEntity) => {
+      if (seen.has(m.id) || candidates.length >= 300) return;
+      seen.add(m.id);
       const stats = snapshot.avgMap.get(m.id) ?? {
         avg: 4.0,
         count: 0,
@@ -265,8 +289,31 @@ export class HybridRecommendationService
         communityRating: stats.avg,
         ratingCount: stats.count,
       });
-      if (candidates.length >= 300) break;
+    };
+
+    const artifactNeighbors = artifacts.itemSimilarities.get(target.id);
+    if (artifactNeighbors) {
+      for (const nbr of artifactNeighbors) {
+        const media = snapshot.mediaById.get(nbr.neighborMovieId);
+        if (media) pushMedia(media);
+        if (candidates.length >= 300) return candidates;
+      }
     }
+
+    for (const m of snapshot.mediaList) {
+      if (seen.has(m.id)) continue;
+      const sharesGenre = m.genres.some((g) => target.genres.includes(g));
+      if (sharesGenre) {
+        pushMedia(m);
+        if (candidates.length >= 300) return candidates;
+      }
+    }
+
+    for (const m of snapshot.mediaList) {
+      if (candidates.length >= 300) break;
+      pushMedia(m);
+    }
+
     return candidates;
   }
 }
