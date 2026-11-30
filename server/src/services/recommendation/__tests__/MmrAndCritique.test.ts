@@ -99,3 +99,92 @@ test('MmrDiversityReranker.selectHiddenGems filters long-tail quality items and 
   const tiny = reranker.selectHiddenGems([pool[3]], 2, { totalUsers: 1, medianRatingCount: 5 });
   assert.equal(tiny.length, 1);
 });
+
+import {
+  CritiqueCandidate,
+  CritiqueRelaxationService,
+} from '../CritiqueRelaxationService';
+
+const JARGON_RE = /(SVD|Funk|kNN|Pearson|Slope One|TF-IDF|Bayesian|Borda|MMR|assigned_team)/i;
+
+test('CritiqueRelaxationService relaxes extreme constraints in 4 steps and never returns empty', () => {
+  const service = new CritiqueRelaxationService();
+  const pool: CritiqueCandidate[] = [
+    { id: 1, genres: ['Sci-Fi'], moods: ['mind-bending'], runtimeMinutes: 140, year: 2014, isHiddenGem: false, score: 0.9 },
+    { id: 2, genres: ['Sci-Fi'], moods: ['mind-bending'], runtimeMinutes: 110, year: 2016, isHiddenGem: false, score: 0.85 },
+    { id: 3, genres: ['Sci-Fi'], moods: ['intense'], runtimeMinutes: 95, year: 2019, isHiddenGem: false, score: 0.8 },
+    { id: 4, genres: ['Drama'], moods: ['mind-bending'], runtimeMinutes: 105, year: 2010, isHiddenGem: false, score: 0.75 },
+  ];
+  const res = service.applyWithRelaxation(
+    pool,
+    {
+      genre: 'Sci-Fi',
+      mood: 'mind-bending',
+      maxRuntimeMinutes: 45,
+      minYear: 2026,
+      preferHiddenGem: true,
+    },
+    8
+  );
+  assert.ok(res.items.length >= 1);
+  assert.ok(res.relaxedConstraints.length >= 2);
+  assert.equal(res.totalMatchedBeforeRelax, 0);
+  for (const msg of res.relaxedConstraints) {
+    assert.doesNotMatch(msg, JARGON_RE);
+  }
+});
+
+test('CritiqueRelaxationService stops at minimal relaxation step as soon as >= 4 items match', () => {
+  const service = new CritiqueRelaxationService();
+  const strictPool: CritiqueCandidate[] = [1, 2, 3, 4].map((id) => ({
+    id,
+    genres: ['Sci-Fi'],
+    moods: ['epic'],
+    runtimeMinutes: 90,
+    year: 2022,
+    isHiddenGem: true,
+    score: 0.9 - id * 0.05,
+  }));
+  const strictRes = service.applyWithRelaxation(
+    strictPool,
+    { genre: 'Sci-Fi', mood: 'epic', maxRuntimeMinutes: 95, minYear: 2020, preferHiddenGem: true },
+    8
+  );
+  assert.equal(strictRes.items.length, 4);
+  assert.equal(strictRes.relaxedConstraints.length, 0);
+  assert.equal(strictRes.totalMatchedBeforeRelax, 4);
+
+  // Step 2 double 5-year shift (2026 -> 2021 -> 2016) reaches 4 items without relaxing runtime
+  const yearPool: CritiqueCandidate[] = [
+    { id: 10, genres: ['Sci-Fi'], moods: ['epic'], runtimeMinutes: 90, year: 2023, isHiddenGem: true, score: 0.9 },
+    { id: 11, genres: ['Sci-Fi'], moods: ['epic'], runtimeMinutes: 90, year: 2019, isHiddenGem: true, score: 0.85 },
+    { id: 12, genres: ['Sci-Fi'], moods: ['epic'], runtimeMinutes: 90, year: 2017, isHiddenGem: true, score: 0.8 },
+    { id: 13, genres: ['Sci-Fi'], moods: ['epic'], runtimeMinutes: 90, year: 2016, isHiddenGem: true, score: 0.75 },
+    { id: 14, genres: ['Sci-Fi'], moods: ['epic'], runtimeMinutes: 130, year: 2024, isHiddenGem: true, score: 0.99 },
+  ];
+  const yearRes = service.applyWithRelaxation(
+    yearPool,
+    { genre: 'Sci-Fi', mood: 'epic', maxRuntimeMinutes: 95, minYear: 2026, preferHiddenGem: false },
+    8
+  );
+  assert.equal(yearRes.items.length, 4);
+  assert.equal(yearRes.relaxedConstraints.length, 1);
+  assert.match(yearRes.relaxedConstraints[0], /2016/);
+  assert.ok(!yearRes.items.some((m) => m.id === 14));
+});
+
+test('CritiqueRelaxationService guarantees >= 1 fallback item when genre+mood has zero catalog matches', () => {
+  const service = new CritiqueRelaxationService();
+  const pool: CritiqueCandidate[] = [
+    { id: 1, genres: ['Drama'], moods: ['dramatic'], runtimeMinutes: 120, year: 2018, isHiddenGem: false, score: 0.92 },
+    { id: 2, genres: ['Comedy'], moods: ['fun'], runtimeMinutes: 95, year: 2021, isHiddenGem: false, score: 0.81 },
+  ];
+  const res = service.applyWithRelaxation(
+    pool,
+    { genre: 'Western', mood: 'calm', maxRuntimeMinutes: 60, minYear: 2025, preferHiddenGem: true },
+    6
+  );
+  assert.ok(res.items.length >= 1);
+  assert.equal(res.totalMatchedBeforeRelax, 0);
+  assert.ok(res.relaxedConstraints.length >= 1);
+});
