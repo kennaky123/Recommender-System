@@ -34,6 +34,10 @@ export class UserEntity {
     this.historyMap = new Map(watchHistory.map((h) => [h.movieId, h]));
   }
 
+  public get id(): number {
+    return this.profile.id;
+  }
+
   public get ratingsCount(): number {
     return this.ratings.length;
   }
