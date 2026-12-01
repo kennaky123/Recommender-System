@@ -88,6 +88,41 @@ def _norm_to_rating(norm_score: float) -> float:
     return clip_rating(RATING_MIN + (RATING_MAX - RATING_MIN) * _clamp01(norm_score))
 
 
+def _l2_norm(vec: Mapping[str, float]) -> float:
+    norm_sq = 0.0
+    for val in vec.values():
+        f = float(val)
+        if not math.isfinite(f):
+            return math.nan
+        norm_sq += f * f
+    return math.sqrt(norm_sq)
+
+
+def _to_unit_vector(vec: Mapping[str, float]) -> dict[str, float]:
+    if not vec:
+        return {}
+    norm = _l2_norm(vec)
+    if not math.isfinite(norm) or norm <= 1e-12:
+        return {}
+    return {term: float(val) / norm for term, val in vec.items()}
+
+
+def _unit_dot_similarity(
+    unit_a: Mapping[str, float],
+    unit_b: Mapping[str, float],
+) -> float:
+    if not unit_a or not unit_b:
+        return 0.0
+    small, large = (unit_a, unit_b) if len(unit_a) <= len(unit_b) else (unit_b, unit_a)
+    dot = 0.0
+    for term, weight in small.items():
+        if term in large:
+            dot += weight * large[term]
+    if not math.isfinite(dot):
+        return 0.0
+    return float(max(0.0, min(1.0, dot)))
+
+
 def tfidf_cosine_similarity(
     vec_a: Mapping[str, float],
     vec_b: Mapping[str, float],
@@ -96,24 +131,13 @@ def tfidf_cosine_similarity(
     if not vec_a or not vec_b:
         return 0.0
 
-    norm_a_sq = 0.0
-    for val in vec_a.values():
-        f = float(val)
-        if not math.isfinite(f):
-            return 0.0
-        norm_a_sq += f * f
-    norm_b_sq = 0.0
-    for val in vec_b.values():
-        f = float(val)
-        if not math.isfinite(f):
-            return 0.0
-        norm_b_sq += f * f
-
-    if norm_a_sq <= 0.0 or norm_b_sq <= 0.0:
-        return 0.0
-    norm_a = math.sqrt(norm_a_sq)
-    norm_b = math.sqrt(norm_b_sq)
-    if not (math.isfinite(norm_a) and math.isfinite(norm_b)) or norm_a <= 1e-12 or norm_b <= 1e-12:
+    norm_a = _l2_norm(vec_a)
+    norm_b = _l2_norm(vec_b)
+    if (
+        not (math.isfinite(norm_a) and math.isfinite(norm_b))
+        or norm_a <= 1e-12
+        or norm_b <= 1e-12
+    ):
         return 0.0
 
     small, large = (vec_a, vec_b) if len(vec_a) <= len(vec_b) else (vec_b, vec_a)
@@ -191,6 +215,10 @@ class MmrReranker:
         remaining: list[tuple[int, float]] = list(deduped.items())
         target_count = min(int(limit), len(remaining))
         genre_lookup = primary_genres or {}
+        unit_vecs: dict[int, dict[str, float]] = {
+            mid: _to_unit_vector(movie_tfidf_vecs.get(mid, {})) for mid in deduped
+        }
+        max_sim_by_mid: dict[int, float] = {mid: 0.0 for mid in deduped}
 
         def _norm_genre(mid: int) -> str:
             return str(genre_lookup.get(mid, "") or "").strip().lower()
@@ -212,21 +240,11 @@ class MmrReranker:
             else:
                 pool = remaining
 
-            best_idx_in_pool = 0
             best_mmr = -math.inf
             best_item = pool[0]
 
-            for idx, (cand_mid, cand_rel) in enumerate(pool):
-                cand_vec = movie_tfidf_vecs.get(cand_mid, {})
-                max_sim = 0.0
-                if selected:
-                    for sel_mid, _ in selected:
-                        sim = tfidf_cosine_similarity(
-                            cand_vec, movie_tfidf_vecs.get(sel_mid, {})
-                        )
-                        if sim > max_sim:
-                            max_sim = sim
-
+            for cand_mid, cand_rel in pool:
+                max_sim = max_sim_by_mid[cand_mid]
                 mmr_score = lam * cand_rel - (1.0 - lam) * max_sim
                 if (
                     mmr_score > best_mmr + 1e-12
@@ -240,10 +258,15 @@ class MmrReranker:
                 ):
                     best_mmr = mmr_score
                     best_item = (cand_mid, cand_rel)
-                    best_idx_in_pool = idx
 
             selected.append(best_item)
-            remaining.remove(pool[best_idx_in_pool])
+            remaining.remove(best_item)
+            best_vec = unit_vecs[best_item[0]]
+            if best_vec:
+                for rem_mid, _ in remaining:
+                    sim = _unit_dot_similarity(unit_vecs[rem_mid], best_vec)
+                    if sim > max_sim_by_mid[rem_mid]:
+                        max_sim_by_mid[rem_mid] = sim
 
         return selected
 

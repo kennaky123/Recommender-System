@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from recsys.evaluation.splits import (
+    build_cold_start_prefix_split,
     build_split_config_payload,
     temporal_expanding_kfold,
     temporal_global_split,
@@ -98,6 +99,28 @@ def test_temporal_expanding_kfold_produces_5_non_leaking_expanding_folds_and_rej
 
     cfg_kfold = build_split_config_payload("temporal_expanding_5fold", n_folds=5, min_train_ratings=5)
     assert cfg_kfold["nFolds"] == 5
+
+
+def test_build_cold_start_prefix_split_creates_leakage_free_h2_cohort_when_natural_cold_empty():
+    base_ts = pd.Timestamp("2021-01-01", tz="UTC")
+    rows = []
+    # 2 warm users with 10 train ratings each + 2 future test ratings each -> 0 natural 1..7 users
+    for uid in (1, 2):
+        for i in range(1, 11):
+            rows.append({"user_id": uid, "movie_id": uid * 100 + i, "rating": 4.0, "rated_at": base_ts + pd.Timedelta(days=i)})
+        for i in range(11, 13):
+            rows.append({"user_id": uid, "movie_id": uid * 100 + i, "rating": 4.5, "rated_at": base_ts + pd.Timedelta(days=20 + i)})
+    split = temporal_global_split(pd.DataFrame(rows), test_ratio=0.17, min_train_ratings=5, cold_start_threshold=8)
+    assert split.cold_start_test_df.empty
+    assert set(split.warm_test_df["user_id"]) == {1, 2}
+
+    cold_split = build_cold_start_prefix_split(split, prefix_ratings=5, cold_start_threshold=8)
+    assert len(cold_split.cold_start_test_df) == 4
+    assert set(cold_split.cold_start_test_df["user_id"]) == {1, 2}
+    assert cold_split.warm_test_df.empty
+    assert len(cold_split.train_seen_by_user[1]) == 5
+    assert len(cold_split.train_seen_by_user[2]) == 5
+    assert cold_split.train_df["rated_at"].max() <= cold_split.cold_start_test_df["rated_at"].min()
 
 
 import math

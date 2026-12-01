@@ -11,6 +11,7 @@ from recsys.evaluation.metrics import (
 )
 from recsys.evaluation.splits import (
     SplitResult,
+    build_cold_start_prefix_split,
     build_split_config_payload,
     temporal_expanding_kfold,
     temporal_global_split,
@@ -31,6 +32,7 @@ __all__ = [
     "PairedTestResult",
     "RankingAndBeyondSummary",
     "SplitResult",
+    "build_cold_start_prefix_split",
     "build_split_config_payload",
     "compute_accuracy_metrics",
     "compute_beyond_accuracy_metrics",

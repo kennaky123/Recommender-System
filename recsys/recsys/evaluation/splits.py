@@ -205,6 +205,59 @@ def temporal_expanding_kfold(
     return folds
 
 
+def build_cold_start_prefix_split(
+    split: SplitResult,
+    *,
+    prefix_ratings: int = 5,
+    cold_start_threshold: int = 8,
+) -> SplitResult:
+    """Create a leakage-free cold-start cohort by capping eval users' train history to `prefix_ratings` (< `cold_start_threshold`)."""
+    if isinstance(prefix_ratings, bool) or not isinstance(prefix_ratings, int) or prefix_ratings < 1:
+        raise ValueError(f"prefix_ratings must be an integer >= 1, got {prefix_ratings!r}.")
+    if (
+        isinstance(cold_start_threshold, bool)
+        or not isinstance(cold_start_threshold, int)
+        or prefix_ratings >= cold_start_threshold
+    ):
+        raise ValueError(
+            f"prefix_ratings ({prefix_ratings}) must be < cold_start_threshold ({cold_start_threshold})."
+        )
+
+    source_test = (
+        split.warm_test_df if not split.warm_test_df.empty else split.test_df
+    )
+    if split.train_df.empty or source_test.empty:
+        return SplitResult(
+            train_df=split.train_df.copy(),
+            test_df=source_test.iloc[0:0].copy(),
+            cold_start_test_df=source_test.iloc[0:0].copy(),
+            warm_test_df=source_test.iloc[0:0].copy(),
+            train_seen_by_user=dict(split.train_seen_by_user),
+            cutoff_timestamp=split.cutoff_timestamp,
+            fold_index=split.fold_index,
+        )
+
+    target_users = {int(uid) for uid in source_test["user_id"].tolist()}
+    ordered_train = split.train_df.sort_values(
+        by=["rated_at", "user_id", "movie_id"], kind="mergesort"
+    ).reset_index(drop=True)
+    within_user_rank = ordered_train.groupby("user_id", sort=False).cumcount()
+    is_target = ordered_train["user_id"].astype(int).isin(target_users)
+    keep_mask = (~is_target) | (within_user_rank < prefix_ratings)
+    masked_train = ordered_train.loc[keep_mask].reset_index(drop=True)
+    masked_raw_test = source_test.loc[
+        source_test["user_id"].astype(int).isin(target_users)
+    ].reset_index(drop=True)
+
+    return _build_split_result(
+        masked_train,
+        masked_raw_test,
+        min_train_ratings=1,
+        cold_start_threshold=cold_start_threshold,
+        fold_index=split.fold_index,
+    )
+
+
 def build_split_config_payload(
     protocol: Literal["temporal_global_split", "temporal_expanding_5fold"],
     *,
@@ -236,6 +289,7 @@ def build_split_config_payload(
 
 __all__ = [
     "SplitResult",
+    "build_cold_start_prefix_split",
     "build_split_config_payload",
     "temporal_expanding_kfold",
     "temporal_global_split",

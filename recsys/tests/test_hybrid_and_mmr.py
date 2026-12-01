@@ -174,3 +174,24 @@ def test_extract_primary_genres_and_cosine_and_from_config_edge_cases():
     assert WeightedHybridRecommender.from_config(cfg).model_type == "weighted_hybrid"
     assert SwitchingHybridRecommender.from_config(cfg, use_mmr=True).model_type == "switching_hybrid_mmr"
     assert BordaHybridRecommender.from_config(cfg).borda_m == 50
+
+
+def test_mmr_reranker_scales_linearly_with_limit_using_cached_norms():
+    import time
+
+    reranker = MmrReranker()
+    # 100 candidates with 40-term TF-IDF vectors, limit=20, 40 iterations
+    candidates = [(mid, 1.0 - mid * 0.005) for mid in range(1, 101)]
+    vecs = {
+        mid: {f"term_{(mid + t) % 60}": 1.0 / math.sqrt(40.0) for t in range(40)}
+        for mid in range(1, 101)
+    }
+    genres = {mid: f"Genre_{mid % 5}" for mid in range(1, 101)}
+
+    start = time.perf_counter()
+    for _ in range(40):
+        out = reranker.rerank(candidates, vecs, limit=20, lambda_rel=0.75, primary_genres=genres)
+        assert len(out) == 20
+    elapsed = time.perf_counter() - start
+    # Naive O(K^2 * N) takes ~6-8s for 40 calls; incremental O(K * N) with cached norms runs in < 0.6s
+    assert elapsed < 1.0, f"MmrReranker.rerank too slow for 40x(N=100,K=20): {elapsed:.2f}s"
