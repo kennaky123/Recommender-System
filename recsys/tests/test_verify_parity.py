@@ -183,3 +183,189 @@ def test_funk_svd_online_folding_in_matches_ts_5_step_sgd_for_new_user():
     rows = score_pairs_from_artifacts([(99, 3)], artifacts=artifacts, dataset=bundle, context=ParityContext())
     # Since user 99 rated movie 1 (q1=[1,0]) at 5.0 and movie 2 (q2=[0,1]) at 2.0, folded prediction for movie 3 (q3=[1,0]) must exceed global mean 3.5
     assert rows[0].raw_ratings["funk_svd"] > 3.5
+
+
+def test_sample_parity_pairs_excludes_synthetic_and_handles_single_cold_user():
+    from recsys.verify_parity import sample_parity_pairs
+
+    movies_df = pd.DataFrame([{"id": m, "title": f"M{m}"} for m in range(1, 26)])
+    users_df = pd.DataFrame([
+        {"id": 1, "name": "ColdReal", "is_synthetic": False},
+        {"id": 2, "name": "WarmRealA", "is_synthetic": False},
+        {"id": 3, "name": "WarmRealB", "is_synthetic": False},
+        {"id": 4, "name": "SynthPersona", "is_synthetic": True},
+    ])
+    rows = [
+        {"user_id": 1, "movie_id": 1, "rating": 4.5, "rated_at": pd.Timestamp("2026-01-01", tz="UTC"), "source": "explicit_ui"},
+        {"user_id": 1, "movie_id": 2, "rating": 4.0, "rated_at": pd.Timestamp("2026-01-02", tz="UTC"), "source": "explicit_ui"},
+        {"user_id": 1, "movie_id": 3, "rating": 5.0, "rated_at": pd.Timestamp("2026-01-03", tz="UTC"), "source": "persona_sim"},
+    ]
+    for uid in (2, 3):
+        for mid in range(1, 11):
+            rows.append({"user_id": uid, "movie_id": mid, "rating": 4.0, "rated_at": pd.Timestamp("2026-01-01", tz="UTC"), "source": "movielens"})
+    for mid in range(1, 5):
+        rows.append({"user_id": 4, "movie_id": mid, "rating": 5.0, "rated_at": pd.Timestamp("2026-01-01", tz="UTC"), "source": "persona_sim"})
+
+    bundle = DatasetBundle(
+        movies_df=movies_df,
+        ratings_df=pd.DataFrame(rows),
+        watch_history_df=pd.DataFrame(columns=["user_id", "movie_id", "progress_percent", "completed"]),
+        watchlist_df=pd.DataFrame(columns=["user_id", "movie_id"]),
+        users_df=users_df,
+    )
+
+    sampled1 = sample_parity_pairs(bundle, n_cold=10, n_warm=10, cold_threshold=8, seed=42)
+    sampled2 = sample_parity_pairs(bundle, n_cold=10, n_warm=10, cold_threshold=8, seed=42)
+    assert sampled1.pairs == sampled2.pairs
+    assert len(sampled1.cold_pairs) == 10
+    assert len(sampled1.warm_pairs) == 10
+    assert len(set(sampled1.pairs)) == 20
+    assert all(uid == 1 for uid, _ in sampled1.cold_pairs)
+    assert all(uid in (2, 3) for uid, _ in sampled1.warm_pairs)
+    assert all(uid != 4 for uid, _ in sampled1.pairs)
+
+    # When 0 cold users exist: require_cold=True raises, require_cold=False backfills from warm
+    no_cold_users = users_df[users_df["id"].isin([2, 3])].reset_index(drop=True)
+    no_cold_ratings = bundle.ratings_df[bundle.ratings_df["user_id"].isin([2, 3])].reset_index(drop=True)
+    no_cold_bundle = DatasetBundle(
+        movies_df=movies_df,
+        ratings_df=no_cold_ratings,
+        watch_history_df=bundle.watch_history_df,
+        watchlist_df=bundle.watchlist_df,
+        users_df=no_cold_users,
+    )
+    with pytest.raises(ValueError, match="cold"):
+        sample_parity_pairs(no_cold_bundle, n_cold=10, n_warm=10, seed=42, require_cold=True)
+    fallback_sampled = sample_parity_pairs(no_cold_bundle, n_cold=10, n_warm=10, seed=42, require_cold=False)
+    assert len(fallback_sampled.cold_pairs) == 0
+    assert len(fallback_sampled.pairs) == 20
+
+
+def test_compare_parity_scores_rejects_version_mismatch_nan_tier_mismatch_and_exceeding_tolerance():
+    from recsys.db.artifact_writer import MODEL_TYPES
+    from recsys.verify_parity import PythonScoreRow, compare_parity_scores
+
+    expected_versions = {mt: f"{mt}-v1" for mt in MODEL_TYPES}
+    base_scores = {comp: 0.75 for comp in PARITY_COMPONENTS}
+    base_raw = {comp: 3.875 for comp in PARITY_COMPONENTS if comp != "context_aware"}
+    py_rows = [
+        PythonScoreRow(user_id=1, movie_id=10, tier="cold", user_ratings_count=2, scores=dict(base_scores), raw_ratings=dict(base_raw)),
+        PythonScoreRow(user_id=2, movie_id=20, tier="warm", user_ratings_count=12, scores=dict(base_scores), raw_ratings=dict(base_raw)),
+    ]
+
+    def make_ts_payload(versions=None, pair2_tier="warm", pair2_svd=0.75001, drop_pair2=False):
+        results = [
+            {"userId": 1, "movieId": 10, "tier": "cold", "userRatingsCount": 2, "scores": dict(base_scores)},
+        ]
+        if not drop_pair2:
+            p2_scores = dict(base_scores)
+            p2_scores["funk_svd"] = pair2_svd
+            results.append({"userId": 2, "movieId": 20, "tier": pair2_tier, "userRatingsCount": 12, "scores": p2_scores})
+        return {"activeVersions": versions if versions is not None else dict(expected_versions), "results": results}
+
+    ok_report = compare_parity_scores(py_rows, make_ts_payload(), expected_active_versions=expected_versions, tolerance=1e-3)
+    assert ok_report.passed is True
+    assert ok_report.overall_max_abs_diff < 1e-3
+
+    bad_versions = dict(expected_versions)
+    bad_versions["funk_svd"] = "funk_svd-v2"
+    ver_fail = compare_parity_scores(py_rows, make_ts_payload(versions=bad_versions), expected_active_versions=expected_versions, tolerance=1e-3)
+    assert ver_fail.passed is False
+    assert any("activeVersions" in r for r in ver_fail.failure_reasons)
+
+    nan_fail = compare_parity_scores(py_rows, make_ts_payload(pair2_svd=float("nan")), expected_active_versions=expected_versions, tolerance=1e-3)
+    assert nan_fail.passed is False
+
+    tier_fail = compare_parity_scores(py_rows, make_ts_payload(pair2_tier="cold"), expected_active_versions=expected_versions, tolerance=1e-3)
+    assert tier_fail.passed is False
+
+    missing_fail = compare_parity_scores(py_rows, make_ts_payload(drop_pair2=True), expected_active_versions=expected_versions, tolerance=1e-3)
+    assert missing_fail.passed is False
+
+    tol_fail = compare_parity_scores(py_rows, make_ts_payload(pair2_svd=0.7515), expected_active_versions=expected_versions, tolerance=1e-3)
+    assert tol_fail.passed is False
+    svd_summary = next(c for c in tol_fail.components if c.component == "funk_svd")
+    assert svd_summary.passed is False
+    assert svd_summary.worst_pair == (2, 20)
+
+
+def test_invoke_ts_parity_probe_redacts_secrets_and_rejects_bad_exit_or_json(monkeypatch):
+    import subprocess
+    from recsys.verify_parity import invoke_ts_parity_probe
+
+    def fake_run_fail(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args=args[0],
+            returncode=1,
+            stdout="",
+            stderr="connect failed postgresql://spacex:super_secret_pw@localhost:5433/spacex_vod",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run_fail)
+    with pytest.raises(RuntimeError) as exc_info:
+        invoke_ts_parity_probe([(1, 10)], ParityContext(), database_url="postgresql://spacex:super_secret_pw@localhost:5433/spacex_vod")
+    assert "super_secret_pw" not in str(exc_info.value)
+
+    def fake_run_bad_json(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args=args[0],
+            returncode=0,
+            stdout="not json\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run_bad_json)
+    with pytest.raises(RuntimeError, match="JSON"):
+        invoke_ts_parity_probe([(1, 10)], ParityContext())
+
+
+def test_run_latency_benchmark_measures_percentiles_and_fails_on_non_200_or_sla_breach():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from recsys.verify_parity import compute_nearest_rank_percentile, run_latency_benchmark
+
+    sorted_vals = [float(i * 10) for i in range(1, 51)]
+    assert compute_nearest_rank_percentile(sorted_vals, 95.0) == 480.0
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/fail":
+                self.send_response(500)
+                self.end_headers()
+                self.wfile.write(b'{"error":"boom"}')
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        ok_report = run_latency_benchmark(
+            f"http://127.0.0.1:{port}/ok",
+            num_requests=10,
+            warmup_requests=2,
+            p95_limit_ms=250.0,
+            p99_limit_ms=500.0,
+        )
+        assert ok_report.passed is True
+        assert ok_report.measured_requests == 10
+        assert ok_report.failed_requests == 0
+        assert ok_report.min_ms <= ok_report.p50_ms <= ok_report.p95_ms <= ok_report.p99_ms <= ok_report.max_ms
+
+        fail_report = run_latency_benchmark(
+            f"http://127.0.0.1:{port}/fail",
+            num_requests=5,
+            warmup_requests=1,
+        )
+        assert fail_report.passed is False
+        assert fail_report.failed_requests > 0
+    finally:
+        server.shutdown()
+        server.server_close()

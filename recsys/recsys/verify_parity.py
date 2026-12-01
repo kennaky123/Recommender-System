@@ -2,19 +2,39 @@
 
 from __future__ import annotations
 
+import argparse
+import http.client
+import json
+import logging
 import math
+import os
+import re
+import subprocess
+import time
+import urllib.error
+import urllib.request
 from collections import Counter
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
+from tabulate import tabulate
 
-from recsys.db.artifact_loader import ActiveArtifactBundle
-from recsys.db.loader import DatasetBundle, filter_real_records
+from recsys.cli import configure_cli_logging
+from recsys.config import REPO_ROOT, load_config
+from recsys.db.artifact_loader import ActiveArtifactBundle, load_active_artifacts
+from recsys.db.artifact_writer import MODEL_TYPES
+from recsys.db.connection import db_connection, redact_database_url
+from recsys.db.loader import DatasetBundle, filter_real_records, load_dataset_from_db
 from recsys.models.base import RATING_MAX, RATING_MIN, clip_rating, normalize_rating_score
 from recsys.models.tfidf_cb import tokenize_text
+
+logger = logging.getLogger("recsys.verify_parity")
+
+_DB_URL_IN_TEXT_RE = re.compile(r"postgres(?:ql)?://[^\s'\"<>]+", re.IGNORECASE)
 
 PARITY_COMPONENTS: tuple[str, ...] = (
     "baseline_bias",
@@ -710,3 +730,673 @@ def score_pairs_from_artifacts(
         )
         for uid, mid in pairs
     ]
+
+
+@dataclass(frozen=True)
+class SampledParityPairs:
+    """Stratified cold/warm `(user_id, movie_id)` test pairs sampled from real users."""
+
+    pairs: tuple[tuple[int, int], ...]
+    cold_pairs: tuple[tuple[int, int], ...]
+    warm_pairs: tuple[tuple[int, int], ...]
+    cold_user_pool_size: int
+    warm_user_pool_size: int
+
+
+@dataclass(frozen=True)
+class ComponentParitySummary:
+    """Per-component Train/Serve parity summary across all evaluated pairs."""
+
+    component: str
+    max_abs_diff: float
+    mean_abs_diff: float
+    worst_pair: tuple[int, int] | None
+    passed: bool
+
+
+@dataclass(frozen=True)
+class ParityReport:
+    """Complete Train/Serve parity verification report."""
+
+    passed: bool
+    tolerance: float
+    pair_count: int
+    cold_pair_count: int
+    warm_pair_count: int
+    active_versions: dict[str, str]
+    components: tuple[ComponentParitySummary, ...]
+    overall_max_abs_diff: float
+    failure_reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LatencyBenchmarkReport:
+    """Sequential HTTP latency benchmark report for `GET /api/recommendations`."""
+
+    url: str
+    warmup_requests: int
+    measured_requests: int
+    failed_requests: int
+    min_ms: float
+    mean_ms: float
+    p50_ms: float
+    p95_ms: float
+    p99_ms: float
+    max_ms: float
+    p95_limit_ms: float
+    p99_limit_ms: float
+    passed: bool
+    failure_reasons: tuple[str, ...]
+
+
+def _redact_text_secrets(text: str) -> str:
+    return _DB_URL_IN_TEXT_RE.sub(lambda m: redact_database_url(m.group(0)), text)
+
+
+def _sample_pool_pairs(
+    user_pool: list[int],
+    target_count: int,
+    *,
+    catalog_ids: list[int],
+    rated_by_user: dict[int, set[int]],
+    used_pairs: set[tuple[int, int]],
+    rng: np.random.Generator,
+) -> list[tuple[int, int]]:
+    if target_count <= 0 or not user_pool or not catalog_ids:
+        return []
+
+    shuffled_users = list(user_pool)
+    rng.shuffle(shuffled_users)
+
+    candidate_queues: dict[int, list[int]] = {}
+    for uid in shuffled_users:
+        rated = rated_by_user.get(uid, set())
+        unrated = [mid for mid in catalog_ids if mid not in rated]
+        already_rated = [mid for mid in catalog_ids if mid in rated]
+        rng.shuffle(unrated)
+        rng.shuffle(already_rated)
+        candidate_queues[uid] = unrated + already_rated
+
+    cursor_idx: dict[int, int] = {uid: 0 for uid in shuffled_users}
+    sampled: list[tuple[int, int]] = []
+
+    while len(sampled) < target_count:
+        progressed = False
+        for uid in shuffled_users:
+            if len(sampled) >= target_count:
+                break
+            queue = candidate_queues[uid]
+            idx = cursor_idx[uid]
+            while idx < len(queue):
+                mid = queue[idx]
+                idx += 1
+                pair = (uid, mid)
+                if pair not in used_pairs:
+                    used_pairs.add(pair)
+                    sampled.append(pair)
+                    progressed = True
+                    break
+            cursor_idx[uid] = idx
+        if not progressed:
+            break
+
+    return sampled
+
+
+def sample_parity_pairs(
+    dataset: DatasetBundle,
+    *,
+    n_cold: int = 10,
+    n_warm: int = 10,
+    cold_threshold: int = COLD_START_THRESHOLD,
+    seed: int = 42,
+    require_cold: bool = False,
+) -> SampledParityPairs:
+    """Sample stratified cold (<8 ratings) and warm (>=8 ratings) pairs from real users."""
+    real_users, real_ratings = filter_real_records(dataset.users_df, dataset.ratings_df)
+
+    if real_users.empty or "id" not in real_users.columns:
+        raise ValueError("No real users available for parity sampling.")
+    if dataset.movies_df.empty or "id" not in dataset.movies_df.columns:
+        raise ValueError("No movies available in catalog for parity sampling.")
+
+    catalog_ids = list(dict.fromkeys(int(mid) for mid in dataset.movies_df["id"].tolist()))
+    real_user_ids = list(dict.fromkeys(int(uid) for uid in real_users["id"].tolist()))
+
+    rated_by_user: dict[int, set[int]] = {}
+    if not real_ratings.empty:
+        for row in real_ratings.itertuples(index=False):
+            uid = int(getattr(row, "user_id"))
+            mid = int(getattr(row, "movie_id"))
+            rated_by_user.setdefault(uid, set()).add(mid)
+
+    cold_users = [uid for uid in real_user_ids if len(rated_by_user.get(uid, ())) < cold_threshold]
+    warm_users = [uid for uid in real_user_ids if len(rated_by_user.get(uid, ())) >= cold_threshold]
+
+    if not cold_users:
+        if require_cold:
+            raise ValueError(
+                f"No real cold-start users (< {cold_threshold} ratings) found in dataset."
+            )
+        logger.warning(
+            "No real cold-start users (< %d ratings) found; backfilling parity sample from warm users.",
+            cold_threshold,
+        )
+
+    rng = np.random.default_rng(seed)
+    used_pairs: set[tuple[int, int]] = set()
+
+    cold_pairs = _sample_pool_pairs(
+        cold_users,
+        n_cold,
+        catalog_ids=catalog_ids,
+        rated_by_user=rated_by_user,
+        used_pairs=used_pairs,
+        rng=rng,
+    )
+
+    warm_target = n_warm + max(0, n_cold - len(cold_pairs))
+    warm_pairs = _sample_pool_pairs(
+        warm_users,
+        warm_target,
+        catalog_ids=catalog_ids,
+        rated_by_user=rated_by_user,
+        used_pairs=used_pairs,
+        rng=rng,
+    )
+
+    all_pairs = tuple(cold_pairs + warm_pairs)
+    if not all_pairs:
+        raise ValueError("Unable to sample any parity pairs from dataset.")
+
+    return SampledParityPairs(
+        pairs=all_pairs,
+        cold_pairs=tuple(cold_pairs),
+        warm_pairs=tuple(warm_pairs),
+        cold_user_pool_size=len(cold_users),
+        warm_user_pool_size=len(warm_users),
+    )
+
+
+def invoke_ts_parity_probe(
+    pairs: Sequence[tuple[int, int]],
+    context: ParityContext,
+    *,
+    database_url: str | None = None,
+    server_dir: Path | None = None,
+    timeout_seconds: float = 60.0,
+) -> dict[str, Any]:
+    """Invoke `server/src/scripts/scoreParityProbe.ts` directly without `shell=True`."""
+    if not pairs:
+        raise ValueError("pairs must not be empty when invoking TypeScript parity probe.")
+
+    target_dir = server_dir if server_dir is not None else (REPO_ROOT / "server")
+    payload = {
+        "context": {
+            "clientHour": int(context.client_hour),
+            "device": context.device,
+            "mood": context.mood,
+        },
+        "pairs": [{"userId": int(uid), "movieId": int(mid)} for uid, mid in pairs],
+    }
+
+    child_env = os.environ.copy()
+    if database_url is not None and database_url.strip():
+        child_env["DATABASE_URL"] = database_url.strip()
+
+    cmd = ["node", "--import", "tsx", "src/scripts/scoreParityProbe.ts"]
+    proc = subprocess.run(
+        cmd,
+        input=json.dumps(payload),
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        cwd=str(target_dir),
+        env=child_env,
+        timeout=timeout_seconds,
+        check=False,
+    )
+
+    if proc.returncode != 0:
+        err_preview = _redact_text_secrets((proc.stderr or "").strip())
+        if len(err_preview) > 1000:
+            err_preview = err_preview[:1000] + "...[truncated]"
+        raise RuntimeError(
+            f"TypeScript parity probe exited with code {proc.returncode}: {err_preview or '<no stderr>'}"
+        )
+
+    stdout_text = (proc.stdout or "").strip()
+    try:
+        parsed = json.loads(stdout_text)
+    except json.JSONDecodeError as exc:
+        preview = _redact_text_secrets(stdout_text[:400])
+        raise RuntimeError(
+            f"TypeScript parity probe returned invalid JSON on stdout ({exc}): {preview}"
+        ) from exc
+
+    if not isinstance(parsed, dict) or "results" not in parsed:
+        raise RuntimeError("TypeScript parity probe JSON missing required 'results' field.")
+
+    return parsed
+
+
+def compare_parity_scores(
+    py_rows: Sequence[PythonScoreRow],
+    ts_payload: Mapping[str, Any],
+    *,
+    expected_active_versions: Mapping[str, str] | None = None,
+    tolerance: float = 1e-3,
+) -> ParityReport:
+    """Compare Python and Node.js component scores, enforcing version, tier, finiteness, and tolerance."""
+    failure_reasons: list[str] = []
+
+    ts_versions_raw = ts_payload.get("activeVersions")
+    ts_versions: dict[str, str] = (
+        {str(k): str(v) for k, v in ts_versions_raw.items() if v is not None}
+        if isinstance(ts_versions_raw, Mapping)
+        else {}
+    )
+
+    if expected_active_versions is not None:
+        if not isinstance(ts_versions_raw, Mapping):
+            failure_reasons.append("activeVersions missing or invalid in Node.js probe response.")
+        else:
+            for mt in MODEL_TYPES:
+                exp_tag = expected_active_versions.get(mt)
+                got_tag = ts_versions.get(mt)
+                if exp_tag != got_tag:
+                    failure_reasons.append(
+                        f"activeVersions mismatch for '{mt}': python={exp_tag!r}, ts={got_tag!r}"
+                    )
+
+    py_map: dict[tuple[int, int], PythonScoreRow] = {}
+    for row in py_rows:
+        key = (int(row.user_id), int(row.movie_id))
+        if key in py_map:
+            failure_reasons.append(f"Duplicate pair in Python results: {key}")
+        py_map[key] = row
+
+    ts_results_raw = ts_payload.get("results")
+    ts_map: dict[tuple[int, int], Mapping[str, Any]] = {}
+    if not isinstance(ts_results_raw, Sequence) or isinstance(ts_results_raw, (str, bytes)):
+        failure_reasons.append("Node.js probe response 'results' is not a sequence.")
+    else:
+        for item in ts_results_raw:
+            if not isinstance(item, Mapping):
+                failure_reasons.append("Node.js probe result item is not an object.")
+                continue
+            key = (int(item["userId"]), int(item["movieId"]))
+            if key in ts_map:
+                failure_reasons.append(f"Duplicate pair in Node.js results: {key}")
+            ts_map[key] = item
+
+    missing_in_ts = sorted(set(py_map) - set(ts_map))
+    extra_in_ts = sorted(set(ts_map) - set(py_map))
+    if missing_in_ts:
+        failure_reasons.append(f"Pairs missing from Node.js response: {missing_in_ts[:5]}")
+    if extra_in_ts:
+        failure_reasons.append(f"Unexpected extra pairs in Node.js response: {extra_in_ts[:5]}")
+
+    common_keys = [key for key in py_map if key in ts_map]
+    for key in common_keys:
+        py_tier = py_map[key].tier
+        ts_tier = ts_map[key].get("tier")
+        if py_tier != ts_tier:
+            failure_reasons.append(
+                f"Tier mismatch for pair {key}: python={py_tier!r}, ts={ts_tier!r}"
+            )
+
+    component_summaries: list[ComponentParitySummary] = []
+    overall_max = 0.0
+
+    for comp in PARITY_COMPONENTS:
+        max_diff = 0.0
+        sum_diff = 0.0
+        valid_count = 0
+        worst_pair: tuple[int, int] | None = None
+        comp_non_finite = False
+
+        for key in common_keys:
+            py_val = py_map[key].scores.get(comp, float("nan"))
+            ts_scores = ts_map[key].get("scores")
+            ts_raw = ts_scores.get(comp) if isinstance(ts_scores, Mapping) else None
+            ts_val = float(ts_raw) if ts_raw is not None else float("nan")
+
+            if not (math.isfinite(float(py_val)) and math.isfinite(ts_val)):
+                comp_non_finite = True
+                worst_pair = key
+                failure_reasons.append(
+                    f"Non-finite score for component '{comp}' at pair {key}: py={py_val!r}, ts={ts_raw!r}"
+                )
+                continue
+
+            diff = abs(float(py_val) - ts_val)
+            valid_count += 1
+            sum_diff += diff
+            if diff >= max_diff:
+                if diff > max_diff or worst_pair is None:
+                    max_diff = diff
+                    worst_pair = key
+
+        mean_diff = sum_diff / valid_count if valid_count > 0 else float("nan")
+        if comp_non_finite:
+            max_diff = float("nan")
+            comp_passed = False
+        else:
+            comp_passed = bool(common_keys) and (max_diff < tolerance)
+            overall_max = max(overall_max, max_diff)
+            if not comp_passed and common_keys:
+                failure_reasons.append(
+                    f"Component '{comp}' exceeded tolerance {tolerance}: max_abs_diff={max_diff:.6e} at {worst_pair}"
+                )
+
+        component_summaries.append(
+            ComponentParitySummary(
+                component=comp,
+                max_abs_diff=max_diff,
+                mean_abs_diff=mean_diff,
+                worst_pair=worst_pair,
+                passed=comp_passed,
+            )
+        )
+
+    cold_count = sum(1 for r in py_rows if r.tier == "cold")
+    warm_count = sum(1 for r in py_rows if r.tier == "warm")
+    passed = (
+        len(failure_reasons) == 0
+        and len(common_keys) > 0
+        and all(summary.passed for summary in component_summaries)
+    )
+
+    return ParityReport(
+        passed=passed,
+        tolerance=tolerance,
+        pair_count=len(py_rows),
+        cold_pair_count=cold_count,
+        warm_pair_count=warm_count,
+        active_versions=ts_versions or (dict(expected_active_versions) if expected_active_versions else {}),
+        components=tuple(component_summaries),
+        overall_max_abs_diff=overall_max,
+        failure_reasons=tuple(failure_reasons),
+    )
+
+
+def compute_nearest_rank_percentile(
+    sorted_values: Sequence[float],
+    percentile: float,
+) -> float:
+    """Compute exact nearest-rank percentile on an already-sorted non-empty sequence."""
+    n = len(sorted_values)
+    if n == 0:
+        raise ValueError("Cannot compute percentile of an empty sequence.")
+    if percentile <= 0.0:
+        return float(sorted_values[0])
+    if percentile >= 100.0:
+        return float(sorted_values[-1])
+    rank = max(1, min(n, math.ceil((percentile / 100.0) * n)))
+    return float(sorted_values[rank - 1])
+
+
+def _send_benchmark_get(url: str, timeout_seconds: float) -> tuple[bool, float, str | None]:
+    req = urllib.request.Request(url, method="GET")
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            status = getattr(resp, "status", None)
+            if status is None:
+                status = resp.getcode()
+            resp.read()
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            if int(status) != 200:
+                return False, elapsed_ms, f"HTTP {status}"
+            return True, elapsed_ms, None
+    except urllib.error.HTTPError as exc:
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        code = int(exc.code)
+        exc.close()
+        return False, elapsed_ms, f"HTTP {code}"
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return False, elapsed_ms, str(exc)
+
+
+def run_latency_benchmark(
+    url: str,
+    *,
+    num_requests: int = 50,
+    warmup_requests: int = 3,
+    p95_limit_ms: float = 250.0,
+    p99_limit_ms: float = 500.0,
+    timeout_seconds: float = 10.0,
+) -> LatencyBenchmarkReport:
+    """Run sequential warmup + measured HTTP GET requests and validate p95/p99 SLA."""
+    if num_requests <= 0:
+        raise ValueError("num_requests must be positive.")
+
+    failure_reasons: list[str] = []
+
+    for _ in range(max(0, warmup_requests)):
+        ok, _, err = _send_benchmark_get(url, timeout_seconds)
+        if not ok and err:
+            logger.warning("Warmup request failed for %s: %s", url, err)
+
+    latencies_ms: list[float] = []
+    failed_requests = 0
+    for idx in range(num_requests):
+        ok, elapsed_ms, err = _send_benchmark_get(url, timeout_seconds)
+        latencies_ms.append(elapsed_ms)
+        if not ok:
+            failed_requests += 1
+            if len(failure_reasons) < 5:
+                failure_reasons.append(f"Request #{idx + 1} failed: {err}")
+
+    sorted_lat = sorted(latencies_ms)
+    min_ms = float(sorted_lat[0])
+    max_ms = float(sorted_lat[-1])
+    mean_ms = float(sum(sorted_lat) / len(sorted_lat))
+    p50_ms = compute_nearest_rank_percentile(sorted_lat, 50.0)
+    p95_ms = compute_nearest_rank_percentile(sorted_lat, 95.0)
+    p99_ms = compute_nearest_rank_percentile(sorted_lat, 99.0)
+
+    if p95_ms >= p95_limit_ms:
+        failure_reasons.append(f"p95 latency {p95_ms:.2f}ms >= limit {p95_limit_ms:.2f}ms")
+    if p99_ms >= p99_limit_ms:
+        failure_reasons.append(f"p99 latency {p99_ms:.2f}ms >= limit {p99_limit_ms:.2f}ms")
+
+    passed = (
+        failed_requests == 0
+        and p95_ms < p95_limit_ms
+        and p99_ms < p99_limit_ms
+    )
+
+    return LatencyBenchmarkReport(
+        url=url,
+        warmup_requests=warmup_requests,
+        measured_requests=num_requests,
+        failed_requests=failed_requests,
+        min_ms=min_ms,
+        mean_ms=mean_ms,
+        p50_ms=p50_ms,
+        p95_ms=p95_ms,
+        p99_ms=p99_ms,
+        max_ms=max_ms,
+        p95_limit_ms=p95_limit_ms,
+        p99_limit_ms=p99_limit_ms,
+        passed=passed,
+        failure_reasons=tuple(failure_reasons),
+    )
+
+
+def run_parity_verification(
+    *,
+    database_url: str | None = None,
+    seed: int = 42,
+    n_cold: int = 10,
+    n_warm: int = 10,
+    tolerance: float = 1e-3,
+    context: ParityContext | None = None,
+    require_cold: bool = False,
+) -> ParityReport:
+    """End-to-end Train/Serve parity check against PostgreSQL Domain A + Domain B and Node.js."""
+    cfg = load_config()
+    effective_db_url = database_url if database_url else cfg.database_url
+    ctx = context if context is not None else ParityContext()
+
+    with db_connection(effective_db_url) as conn:
+        artifacts = load_active_artifacts(conn, require_all_models=True)
+        dataset = load_dataset_from_db(conn, exclude_synthetic=True)
+
+    sampled = sample_parity_pairs(
+        dataset,
+        n_cold=n_cold,
+        n_warm=n_warm,
+        cold_threshold=COLD_START_THRESHOLD,
+        seed=seed,
+        require_cold=require_cold,
+    )
+    py_rows = score_pairs_from_artifacts(
+        sampled.pairs,
+        artifacts=artifacts,
+        dataset=dataset,
+        context=ctx,
+    )
+    ts_payload = invoke_ts_parity_probe(
+        sampled.pairs,
+        ctx,
+        database_url=effective_db_url,
+    )
+    return compare_parity_scores(
+        py_rows,
+        ts_payload,
+        expected_active_versions=artifacts.active_versions,
+        tolerance=tolerance,
+    )
+
+
+def _format_parity_report(report: ParityReport) -> str:
+    rows = [
+        [
+            comp.component,
+            f"{comp.max_abs_diff:.6e}" if math.isfinite(comp.max_abs_diff) else "NaN",
+            f"{comp.mean_abs_diff:.6e}" if math.isfinite(comp.mean_abs_diff) else "NaN",
+            str(comp.worst_pair) if comp.worst_pair is not None else "-",
+            "PASS" if comp.passed else "FAIL",
+        ]
+        for comp in report.components
+    ]
+    table = tabulate(
+        rows,
+        headers=["Component", "Max Abs Diff", "Mean Abs Diff", "Worst Pair", "Status"],
+        tablefmt="github",
+    )
+    header = (
+        f"Train/Serve Parity Report — pairs={report.pair_count} "
+        f"(cold={report.cold_pair_count}, warm={report.warm_pair_count}), "
+        f"tolerance={report.tolerance:.1e}, overall_max={report.overall_max_abs_diff:.6e}, "
+        f"status={'PASS' if report.passed else 'FAIL'}"
+    )
+    lines = [header, table]
+    if report.failure_reasons:
+        lines.append("Failure reasons:")
+        lines.extend(f"  - {reason}" for reason in report.failure_reasons)
+    return "\n".join(lines)
+
+
+def _format_latency_report(report: LatencyBenchmarkReport) -> str:
+    summary = (
+        f"Serving Latency Benchmark ({report.url}) — "
+        f"warmup={report.warmup_requests}, measured={report.measured_requests}, "
+        f"failed={report.failed_requests}, status={'PASS' if report.passed else 'FAIL'}\n"
+        f"  min={report.min_ms:.2f}ms | mean={report.mean_ms:.2f}ms | "
+        f"p50={report.p50_ms:.2f}ms | p95={report.p95_ms:.2f}ms (< {report.p95_limit_ms:.1f}ms) | "
+        f"p99={report.p99_ms:.2f}ms (< {report.p99_limit_ms:.1f}ms) | max={report.max_ms:.2f}ms"
+    )
+    if report.failure_reasons:
+        reasons = "\n".join(f"  - {r}" for r in report.failure_reasons)
+        return f"{summary}\nFailure reasons:\n{reasons}"
+    return summary
+
+
+def build_parity_parser() -> argparse.ArgumentParser:
+    """Create CLI argument parser for `python -m recsys.verify_parity`."""
+    parser = argparse.ArgumentParser(
+        prog="python -m recsys.verify_parity",
+        description="Verify Train/Serve mathematical parity (<1e-3) and optional serving latency SLA.",
+    )
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--n-cold", type=int, default=10)
+    parser.add_argument("--n-warm", type=int, default=10)
+    parser.add_argument("--require-cold", action="store_true")
+    parser.add_argument("--tolerance", type=float, default=1e-3)
+    parser.add_argument("--client-hour", type=int, default=20)
+    parser.add_argument("--device", type=str, default="CABIN DISPLAY 8K")
+    parser.add_argument("--mood", type=str, default="all")
+    parser.add_argument("--database-url", type=str, default=None)
+    parser.add_argument("--benchmark-url", type=str, default=None)
+    parser.add_argument("--benchmark-requests", type=int, default=50)
+    parser.add_argument("--warmup-requests", type=int, default=3)
+    parser.add_argument("--p95-limit-ms", type=float, default=250.0)
+    parser.add_argument("--p99-limit-ms", type=float, default=500.0)
+    parser.add_argument("--json-out", type=Path, default=None)
+    parser.add_argument("--verbose", action="store_true")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint for `python -m recsys.verify_parity`."""
+    parser = build_parity_parser()
+    args = parser.parse_args(argv)
+    configure_cli_logging(args.verbose)
+
+    ctx = ParityContext(
+        client_hour=args.client_hour,
+        device=args.device,
+        mood=args.mood,
+    )
+
+    parity_report: ParityReport | None = None
+    latency_report: LatencyBenchmarkReport | None = None
+
+    try:
+        parity_report = run_parity_verification(
+            database_url=args.database_url,
+            seed=args.seed,
+            n_cold=args.n_cold,
+            n_warm=args.n_warm,
+            tolerance=args.tolerance,
+            context=ctx,
+            require_cold=args.require_cold,
+        )
+        print(_format_parity_report(parity_report))
+    except Exception as exc:
+        logger.error("Train/Serve parity verification failed: %s", _redact_text_secrets(str(exc)))
+        return 1
+
+    if args.benchmark_url:
+        latency_report = run_latency_benchmark(
+            args.benchmark_url,
+            num_requests=args.benchmark_requests,
+            warmup_requests=args.warmup_requests,
+            p95_limit_ms=args.p95_limit_ms,
+            p99_limit_ms=args.p99_limit_ms,
+        )
+        print()
+        print(_format_latency_report(latency_report))
+
+    if args.json_out is not None:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, Any] = {
+            "parity": asdict(parity_report),
+            "latency": asdict(latency_report) if latency_report is not None else None,
+        }
+        args.json_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    if not parity_report.passed:
+        return 1
+    if latency_report is not None and not latency_report.passed:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
