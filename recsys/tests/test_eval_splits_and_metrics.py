@@ -186,3 +186,77 @@ def test_evaluate_predictions_computes_all_12_metrics_and_handles_zero_relevant_
     }
     assert set(db_row.keys()) == expected_cols
     assert all(val is not None and math.isfinite(val) for val in db_row.values())
+
+
+import json
+import numpy as np
+from recsys.evaluation.stats import (
+    compute_mean_and_ci95,
+    paired_significance_test,
+    sanitize_json_floats,
+    summarize_with_ci_and_tests,
+)
+
+
+def test_compute_mean_and_ci95_matches_1_96_se_formula_and_edge_cases():
+    ci = compute_mean_and_ci95([1.0, 2.0, 3.0, 4.0])
+    assert ci.n == 4
+    assert math.isclose(ci.mean, 2.5)
+    expected_std = math.sqrt(5.0 / 3.0)
+    expected_half = 1.96 * expected_std / math.sqrt(4)
+    assert math.isclose(ci.ci_low, 2.5 - expected_half, rel_tol=1e-9)
+    assert math.isclose(ci.ci_high, 2.5 + expected_half, rel_tol=1e-9)
+
+    single = compute_mean_and_ci95([3.2])
+    assert single.n == 1 and math.isclose(single.ci_low, 3.2) and math.isclose(single.ci_high, 3.2)
+
+    empty = compute_mean_and_ci95([float("nan")])
+    assert empty.n == 0 and math.isnan(empty.mean)
+
+
+def test_paired_significance_test_aligns_by_user_id_and_handles_zero_diff_and_jsonb_safety():
+    # Unordered dicts with non-overlapping users + NaN entry; model consistently improves over baseline by ~0.10
+    baseline_ndcg = {u: 0.20 + (u % 3) * 0.02 for u in range(1, 21)}
+    baseline_ndcg[999] = 0.50  # unmatched user
+    model_ndcg = {u: baseline_ndcg[u] + 0.10 + (u % 4) * 0.005 for u in reversed(range(1, 21))}
+    model_ndcg[888] = float("nan")  # unmatched / NaN user
+
+    res = paired_significance_test(model_ndcg, baseline_ndcg, metric_name="ndcg_at_10")
+    assert res.n_paired_users == 20
+    assert res.t_statistic > 0
+    assert res.t_pvalue < 1e-6
+    assert res.wilcoxon_pvalue < 1e-4
+    assert res.relative_change_pct is not None and res.relative_change_pct > 40.0
+
+    # Zero-difference identical arrays must NOT raise ValueError from scipy.stats.wilcoxon
+    same = paired_significance_test(baseline_ndcg, baseline_ndcg, metric_name="ndcg_at_10")
+    assert same.t_statistic == 0.0
+    assert same.t_pvalue == 1.0
+    assert same.wilcoxon_pvalue == 1.0
+
+    # Tiny sample (n=1) and constant non-zero diff (zero variance) must return safe finite p-values
+    tiny = paired_significance_test({1: 0.5}, {1: 0.3}, metric_name="ndcg_at_10")
+    assert tiny.n_paired_users == 1 and tiny.t_pvalue == 1.0 and tiny.wilcoxon_pvalue == 1.0
+
+    const_diff = paired_significance_test({u: 0.9 for u in range(1, 10)}, {u: 0.8 for u in range(1, 10)}, metric_name="ndcg_at_10")
+    assert math.isfinite(const_diff.t_statistic) and math.isfinite(const_diff.t_pvalue) and math.isfinite(const_diff.wilcoxon_pvalue)
+
+    summary = summarize_with_ci_and_tests(
+        per_user_scores={"rmse": {u: 0.85 for u in range(1, 21)}, "ndcg_at_10": model_ndcg},
+        baseline_per_user_scores={"rmse": {u: 0.91 for u in range(1, 21)}, "ndcg_at_10": baseline_ndcg},
+        micro_scores={"rmse": 0.85},
+        primary_test_metric="ndcg_at_10",
+        extra_fields={"longTailShareAt10": 0.38, "badFloat": float("nan"), "flag": True, "npInt": np.int64(7)},
+    )
+    assert "macroUser" in summary and "confidenceInterval95" in summary and "pairedTestVsBaseline" in summary
+    assert summary["pairedTestVsBaseline"]["baseline"] == "baseline_bias"
+    assert summary["pairedTestVsBaseline"]["testName"] == "paired_ttest"
+    assert summary["pairedTestVsBaseline"]["metric"] == "ndcg_at_10"
+    assert summary["pairedTestVsBaseline"]["pValue"] < 1e-6
+    assert summary["longTailShareAt10"] == 0.38
+    assert summary["badFloat"] is None
+    assert summary["flag"] is True
+    assert summary["npInt"] == 7 and type(summary["npInt"]) is int
+    # Strictly valid PostgreSQL JSONB (rejects NaN/Infinity)
+    encoded = json.dumps(sanitize_json_floats(summary), allow_nan=False)
+    assert isinstance(encoded, str)
