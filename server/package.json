@@ -11,7 +11,8 @@
     "db:seed:movielens": "tsx src/db/seedMovielens.ts",
     "db:push": "drizzle-kit push",
     "db:generate": "drizzle-kit generate",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "parity:probe": "tsx src/scripts/scoreParityProbe.ts"
   },
   "dependencies": {
     "adm-zip": "^0.6.1",
