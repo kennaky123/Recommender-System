@@ -6,24 +6,41 @@ import {
 import {
   fetchFullCatalog,
   fetchMovieById,
+  fetchOnboardingCandidates,
   fetchRecommendations,
   fetchSimilarMovies,
   fetchUserProfile,
   searchCatalog,
 } from '@/api';
 import { vodQueryKeys } from '@/lib/queryClient';
-import { CatalogSort, MoodTag, NavCategory } from '@/types';
+import { CatalogSort, MoodTag, NavCategory, PlaybackDevice } from '@/types';
 
 export function useRecommendationsQuery(
   userId: number,
   mood: MoodTag,
-  category: NavCategory
+  category: NavCategory,
+  device?: PlaybackDevice
 ) {
   return useQuery({
-    queryKey: vodQueryKeys.recommendations(userId, mood, category),
+    queryKey: vodQueryKeys.recommendations(userId, mood, category, device),
     queryFn: ({ signal }) =>
-      fetchRecommendations(userId, mood, category, signal),
+      fetchRecommendations(
+        userId,
+        mood,
+        category,
+        device,
+        new Date().getHours(),
+        signal
+      ),
     placeholderData: keepPreviousData,
+  });
+}
+
+export function useOnboardingCandidatesQuery(enabled = true) {
+  return useQuery({
+    queryKey: vodQueryKeys.onboardingCandidates(),
+    queryFn: ({ signal }) => fetchOnboardingCandidates(signal),
+    enabled,
   });
 }
 

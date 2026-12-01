@@ -8,6 +8,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { trackTelemetryEvent } from '@/lib/telemetry';
 import { PlaybackDevice, RecommendedMovie } from '../types';
 
 interface VidLinkPlayerModalProps {
@@ -48,6 +49,18 @@ export const VidLinkPlayerModal: React.FC<VidLinkPlayerModalProps> = ({
   const trailerUrl = movie.trailerYoutubeId
     ? `https://www.youtube.com/embed/${movie.trailerYoutubeId}?autoplay=1&rel=0`
     : vidlinkUrl;
+
+  useEffect(() => {
+    if (mode === 'watch' && movie.id > 0) {
+      trackTelemetryEvent({
+        movieId: movie.id,
+        sessionId: movie.sessionId,
+        impressionId: movie.impressionId,
+        eventType: 'play_start',
+        contextPayload: { device },
+      });
+    }
+  }, [device, mode, movie.id, movie.impressionId, movie.sessionId]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {

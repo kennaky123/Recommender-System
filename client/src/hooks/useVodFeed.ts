@@ -12,6 +12,7 @@ import { useCabinUiStore } from '@/store/zustand/useCabinUiStore';
 import {
   MoodTag,
   NavCategory,
+  PlaybackDevice,
   RecommendationFeed,
   RecommendedMovie,
 } from '@/types';
@@ -29,14 +30,15 @@ export interface VodRowConfig {
 export function useVodFeed(
   userId: number,
   activeMood: MoodTag,
-  activeCategory: NavCategory
+  activeCategory: NavCategory,
+  selectedDevice: PlaybackDevice = 'CABIN DISPLAY 8K'
 ) {
   const queryClient = useQueryClient();
   const {
     data: feed = null,
     isLoading,
     error: queryError,
-  } = useRecommendationsQuery(userId, activeMood, activeCategory);
+  } = useRecommendationsQuery(userId, activeMood, activeCategory, selectedDevice);
 
   const focusedMovie = useCabinUiStore((s) => s.focusedMovie);
   const setFocusedMovie = useCabinUiStore((s) => s.setFocusedMovie);
@@ -52,6 +54,7 @@ export function useVodFeed(
         const updated =
           feed.newForYou.find((m) => m.id === prev.id) ??
           feed.popularSuggestions.find((m) => m.id === prev.id) ??
+          feed.hiddenGems?.find((m) => m.id === prev.id) ??
           feed.continueWatching.find((m) => m.id === prev.id);
         if (updated) return updated;
         if (prev.id > 0) return prev;
@@ -63,7 +66,12 @@ export function useVodFeed(
   const syncFeedCache = useCallback(
     (nextFeed: RecommendationFeed) => {
       queryClient.setQueryData(
-        vodQueryKeys.recommendations(userId, activeMood, activeCategory),
+        vodQueryKeys.recommendations(
+          userId,
+          activeMood,
+          activeCategory,
+          selectedDevice
+        ),
         nextFeed
       );
       queryClient.invalidateQueries({
@@ -73,7 +81,32 @@ export function useVodFeed(
         queryKey: vodQueryKeys.userProfile(userId),
       });
     },
-    [activeCategory, activeMood, queryClient, userId]
+    [activeCategory, activeMood, queryClient, selectedDevice, userId]
+  );
+
+  const findMovieAttribution = useCallback(
+    (movieId: number): { sessionId?: string; impressionId?: number } => {
+      if (focusedMovie?.id === movieId && focusedMovie.sessionId) {
+        return {
+          sessionId: focusedMovie.sessionId,
+          impressionId: focusedMovie.impressionId,
+        };
+      }
+      if (!feed) return {};
+      const pool = [
+        feed.heroFeatured,
+        ...feed.newForYou,
+        ...(feed.becauseYouWatched?.items ?? []),
+        ...(feed.hiddenGems ?? []),
+        ...feed.popularSuggestions,
+        ...feed.continueWatching,
+      ];
+      const match = pool.find((m) => m?.id === movieId && m.sessionId);
+      return match
+        ? { sessionId: match.sessionId, impressionId: match.impressionId }
+        : {};
+    },
+    [feed, focusedMovie]
   );
 
   const watchlistMutation = useMutation({
@@ -113,7 +146,8 @@ export function useVodFeed(
         setFocusedMovie(ensured);
         targetId = ensured.id;
       }
-      const res = await submitRating(userId, targetId, rating);
+      const attribution = findMovieAttribution(targetId);
+      const res = await submitRating(userId, targetId, rating, attribution);
       return { targetId, rating, feed: res.feed };
     },
     onSuccess: ({ targetId, rating, feed: nextFeed }) => {
@@ -137,13 +171,20 @@ export function useVodFeed(
       episode: number;
     }) => {
       if (vars.movieId < 0) return null;
+      const attribution = findMovieAttribution(vars.movieId);
       return saveWatchProgress(
         userId,
         vars.movieId,
         vars.progressSeconds,
         vars.durationSeconds,
         vars.season,
-        vars.episode
+        vars.episode,
+        {
+          device: selectedDevice,
+          clientHour: new Date().getHours(),
+          sessionId: attribution.sessionId,
+          impressionId: attribution.impressionId,
+        }
       );
     },
     onSuccess: (res) => {
@@ -166,6 +207,12 @@ export function useVodFeed(
         items: feed.popularSuggestions.slice(0, 8),
       },
     ];
+    if ((feed.hiddenGems?.length ?? 0) > 0) {
+      rows.push({
+        title: 'HIDDEN GEMS • KHÁM PHÁ MỚI',
+        items: (feed.hiddenGems ?? []).slice(0, 8),
+      });
+    }
     if (feed.continueWatching.length > 0) {
       rows.push({
         title: 'CONTINUE WATCHING',

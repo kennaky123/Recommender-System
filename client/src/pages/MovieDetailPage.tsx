@@ -40,6 +40,7 @@ export const MovieDetailPage: React.FC = () => {
       ...(feed?.continueWatching ?? []),
       ...(feed?.newForYou ?? []),
       ...(feed?.becauseYouWatched?.items ?? []),
+      ...(feed?.hiddenGems ?? []),
       ...(feed?.popularSuggestions ?? []),
       ...(feed?.myList ?? []),
     ];

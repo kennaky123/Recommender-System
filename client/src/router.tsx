@@ -1,15 +1,17 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   createRootRoute,
   createRoute,
   createRouter,
   Outlet,
+  useRouterState,
 } from '@tanstack/react-router';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { LeftSidebar } from './components/LeftSidebar';
+import { OnboardingModal } from './components/OnboardingModal';
 import { TelemetryHeader } from './components/TelemetryHeader';
 import { VidLinkPlayerModal } from './components/VidLinkPlayerModal';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { useVodShell, VodShellProvider } from './context/VodShellContext';
 import { CatalogPage } from './pages/CatalogPage';
 import { DiscoverPage } from './pages/DiscoverPage';
@@ -57,6 +59,14 @@ function validateCatalogSearch(search: Record<string, unknown>) {
 }
 
 const ShellFrame: React.FC = () => {
+  const { user, isAuthenticated, isAuthLoading } = useAuth();
+  const pathname = useRouterState({
+    select: (s) => s.location.pathname,
+  });
+  const [dismissedForUserId, setDismissedForUserId] = useState<number | null>(
+    null
+  );
+
   const {
     activeCategory,
     navigateToCategory,
@@ -69,6 +79,15 @@ const ShellFrame: React.FC = () => {
     closePlayer,
     handleProgressSync,
   } = useVodShell();
+
+  const showOnboarding =
+    isAuthenticated &&
+    !isAuthLoading &&
+    pathname === '/' &&
+    dismissedForUserId !== user?.id &&
+    (feed?.onboardingRequired === true ||
+      (user?.onboardingCompleted === false &&
+        (feed?.engineStats.userRatingsCount ?? 0) < 5));
 
   return (
     <div className="min-h-[100dvh] flex flex-col bg-gradient-to-b from-[#0F1429] via-[#101831] to-[#131A35] text-white">
@@ -87,6 +106,13 @@ const ShellFrame: React.FC = () => {
       <main className="flex-1 relative pb-10">
         <Outlet />
       </main>
+
+      {showOnboarding && (
+        <OnboardingModal
+          open={showOnboarding}
+          onClose={() => setDismissedForUserId(user?.id ?? null)}
+        />
+      )}
 
       {playerState && (
         <VidLinkPlayerModal

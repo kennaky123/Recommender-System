@@ -3,12 +3,17 @@ import {
   AuthResponse,
   AuthUser,
   CatalogSort,
+  CritiqueRequest,
+  CritiqueResponse,
   MoodTag,
   NavCategory,
+  OnboardingCandidatesResponse,
   PaginatedCatalogResponse,
+  PlaybackDevice,
   RecommendationFeed,
   RecommendedMovie,
   SearchCatalogResponse,
+  TelemetryEventPayload,
   UserProfileResponse,
 } from './types';
 
@@ -45,13 +50,65 @@ export async function fetchRecommendations(
   userId = 1,
   mood: MoodTag = 'all',
   category: NavCategory = 'home',
+  device?: PlaybackDevice,
+  clientHour?: number,
   signal?: AbortSignal
 ): Promise<RecommendationFeed> {
   const apiCat = category === 'films' || category === 'shows' ? category : 'home';
   const { data } = await httpClient.get<RecommendationFeed>('/recommendations', {
-    params: { userId, mood, category: apiCat },
+    params: {
+      userId,
+      mood,
+      category: apiCat,
+      ...(device ? { device } : {}),
+      ...(clientHour !== undefined ? { clientHour } : {}),
+    },
     signal,
   });
+  return data;
+}
+
+export async function fetchOnboardingCandidates(
+  signal?: AbortSignal
+): Promise<OnboardingCandidatesResponse> {
+  const { data } = await httpClient.get<OnboardingCandidatesResponse>(
+    '/onboarding/candidates',
+    { signal }
+  );
+  return data;
+}
+
+export async function completeOnboarding(payload: {
+  skipped: boolean;
+  preferredGenres: string[];
+  preferredMoods: MoodTag[];
+  ratings: Array<{ movieId: number; rating: number }>;
+}): Promise<{ ok: true; profile: AuthUser; feed: RecommendationFeed }> {
+  const { data } = await httpClient.post<{
+    ok: true;
+    profile: AuthUser;
+    feed: RecommendationFeed;
+  }>('/onboarding/complete', payload);
+  return data;
+}
+
+export async function critiqueRecommendations(
+  payload: CritiqueRequest
+): Promise<CritiqueResponse> {
+  const { data } = await httpClient.post<CritiqueResponse>(
+    '/recommendations/critique',
+    payload
+  );
+  return data;
+}
+
+export async function postTelemetryEvents(
+  events: TelemetryEventPayload[]
+): Promise<{ ok: boolean; accepted: number }> {
+  const { data } = await httpClient.post<{ ok: boolean; accepted: number }>(
+    '/telemetry/events',
+    { events }
+  );
   return data;
 }
 
@@ -156,11 +213,19 @@ export async function ensureMovieInDb(
 export async function submitRating(
   userId: number,
   movieId: number,
-  rating: number
+  rating: number,
+  attribution?: { sessionId?: string; impressionId?: number }
 ): Promise<{ feed: RecommendationFeed }> {
   const { data } = await httpClient.post<{ feed: RecommendationFeed }>(
     `/user/${userId}/ratings`,
-    { movieId, rating }
+    {
+      movieId,
+      rating,
+      ...(attribution?.sessionId ? { sessionId: attribution.sessionId } : {}),
+      ...(attribution?.impressionId
+        ? { impressionId: attribution.impressionId }
+        : {}),
+    }
   );
   return data;
 }
@@ -182,7 +247,13 @@ export async function saveWatchProgress(
   progressSeconds: number,
   durationSeconds: number,
   season = 1,
-  episode = 1
+  episode = 1,
+  context?: {
+    device?: PlaybackDevice;
+    clientHour?: number;
+    sessionId?: string;
+    impressionId?: number;
+  }
 ): Promise<{ feed: RecommendationFeed }> {
   const { data } = await httpClient.post<{ feed: RecommendationFeed }>(
     `/user/${userId}/watch-progress`,
@@ -192,6 +263,12 @@ export async function saveWatchProgress(
       durationSeconds,
       season,
       episode,
+      ...(context?.device ? { device: context.device } : {}),
+      ...(context?.clientHour !== undefined
+        ? { clientHour: context.clientHour }
+        : {}),
+      ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
+      ...(context?.impressionId ? { impressionId: context.impressionId } : {}),
     }
   );
   return data;

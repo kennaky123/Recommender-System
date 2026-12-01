@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import { CatalogSort, MoodTag, NavCategory } from '@/types';
+import { CatalogSort, MoodTag, NavCategory, PlaybackDevice } from '@/types';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -15,8 +15,19 @@ export const queryClient = new QueryClient({
 export const vodQueryKeys = {
   all: ['vod'] as const,
   authMe: () => [...vodQueryKeys.all, 'auth', 'me'] as const,
-  recommendations: (userId: number, mood: MoodTag, category: NavCategory) =>
-    [...vodQueryKeys.all, 'recommendations', { userId, mood, category }] as const,
+  onboardingCandidates: () =>
+    [...vodQueryKeys.all, 'onboarding', 'candidates'] as const,
+  recommendations: (
+    userId: number,
+    mood: MoodTag,
+    category: NavCategory,
+    device?: PlaybackDevice
+  ) =>
+    [
+      ...vodQueryKeys.all,
+      'recommendations',
+      { userId, mood, category, device },
+    ] as const,
   recommendationsRoot: () => [...vodQueryKeys.all, 'recommendations'] as const,
   catalog: (params: {
     userId: number;

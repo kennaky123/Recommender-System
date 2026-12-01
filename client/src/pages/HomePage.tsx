@@ -1,10 +1,11 @@
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ContentRow } from '../components/ContentRow';
 import { HeroPreview } from '../components/HeroPreview';
 import { MoodFilterBar } from '../components/MoodFilterBar';
 import { useVodShell } from '../context/VodShellContext';
-import { MoodTag } from '../types';
+import { trackTelemetryEvent } from '../lib/telemetry';
+import { MoodTag, RecommendedMovie } from '../types';
 
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
@@ -36,6 +37,22 @@ export const HomePage: React.FC = () => {
       setActiveMood(search.mood);
     }
   }, [search.mood, activeMood, setActiveMood]);
+
+  const handleFocusCard = useCallback(
+    (movie: RecommendedMovie) => {
+      setFocusedMovie(movie);
+      if (movie.id > 0) {
+        trackTelemetryEvent({
+          movieId: movie.id,
+          sessionId: movie.sessionId,
+          impressionId: movie.impressionId,
+          eventType: 'hover_focus',
+          contextPayload: { device: selectedDevice },
+        });
+      }
+    },
+    [selectedDevice, setFocusedMovie]
+  );
 
   if (loading && !feed) {
     return (
@@ -106,7 +123,7 @@ export const HomePage: React.FC = () => {
           items={row.items}
           focusedId={focusedMovie?.id ?? null}
           showProgress={row.showProgress}
-          onFocusItem={setFocusedMovie}
+          onFocusItem={handleFocusCard}
           onSelectItem={navigateToMovie}
           onViewAll={
             row.allowViewAll ? () => navigateToCategory('films') : undefined

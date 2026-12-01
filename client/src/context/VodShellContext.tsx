@@ -4,6 +4,7 @@ import { ensureMovieInDb } from '@/api';
 import { useAuth } from '@/context/AuthContext';
 import { DpadDirection, useDpadNavigation } from '@/hooks/useDpadNavigation';
 import { useVodFeed, VodRowConfig } from '@/hooks/useVodFeed';
+import { trackTelemetryEvent } from '@/lib/telemetry';
 import { useAppDispatch, useAppSelector } from '@/store/redux/hooks';
 import {
   setActiveMood as setActiveMoodAction,
@@ -133,7 +134,7 @@ export const VodShellProvider: React.FC<{ children: React.ReactNode }> = ({
     handleToggleMyList,
     handleRate,
     handleProgressSync,
-  } = useVodFeed(activeUserId, activeMood, activeCategory);
+  } = useVodFeed(activeUserId, activeMood, activeCategory, selectedDevice);
 
   const navigateToCategory = useCallback(
     (cat: NavCategory) => {
@@ -203,6 +204,15 @@ export const VodShellProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const navigateToMovie = useCallback(
     async (movie: RecommendedMovie) => {
+      if (movie.id > 0) {
+        trackTelemetryEvent({
+          movieId: movie.id,
+          sessionId: movie.sessionId,
+          impressionId: movie.impressionId,
+          eventType: 'click',
+          contextPayload: { device: selectedDevice },
+        });
+      }
       const ensured = movie.id < 0 ? await ensureMovieInDb(movie) : movie;
       setFocusedMovie(ensured);
       setActionsVisible(true);
@@ -219,7 +229,7 @@ export const VodShellProvider: React.FC<{ children: React.ReactNode }> = ({
         params: { movieId: String(ensured.id) },
       });
     },
-    [navigate, setFocusedMovie, setActionsVisible]
+    [navigate, selectedDevice, setFocusedMovie, setActionsVisible]
   );
 
   const launchPlayer = useCallback(
