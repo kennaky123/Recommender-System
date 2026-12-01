@@ -10,6 +10,7 @@ import {
   OnboardingCandidateDTO,
   OnboardingCompleteInput,
   PaginatedCatalogResult,
+  PlaybackDevice,
   PublicUserDTO,
   RecommendationContextInput,
   RecommendationFeedDTO,
@@ -111,7 +112,8 @@ export interface IUserActivityService {
   rateMedia(
     userId: number,
     movieId: number,
-    rating: number
+    rating: number,
+    attribution?: { sessionId?: string; impressionId?: number }
   ): Promise<{
     ok: true;
     movieId: number;
@@ -124,7 +126,13 @@ export interface IUserActivityService {
     progressSeconds: number,
     durationSeconds: number,
     season?: number,
-    episode?: number
+    episode?: number,
+    context?: {
+      device?: PlaybackDevice;
+      clientHour?: number;
+      sessionId?: string;
+      impressionId?: number;
+    }
   ): Promise<{ record: WatchProgressRecord; feed: RecommendationFeedDTO }>;
 }
 

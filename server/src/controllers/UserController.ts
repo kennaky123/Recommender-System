@@ -78,22 +78,43 @@ export class UserController extends BaseController {
 
   private async submitRating(req: Request, res: Response): Promise<void> {
     const { userId } = this.validate(userIdParamSchema, req.params);
-    const { movieId, rating } = this.validate(submitRatingBodySchema, req.body);
-    const result = await this.userService.rateMedia(userId, movieId, rating);
+    const { movieId, rating, sessionId, impressionId } = this.validate(
+      submitRatingBodySchema,
+      req.body
+    );
+    const result = await this.userService.rateMedia(userId, movieId, rating, {
+      sessionId,
+      impressionId,
+    });
     res.json(result);
   }
 
   private async saveWatchProgress(req: Request, res: Response): Promise<void> {
     const { userId } = this.validate(userIdParamSchema, req.params);
-    const { movieId, progressSeconds, durationSeconds, season, episode } =
-      this.validate(watchProgressBodySchema, req.body);
+    const {
+      movieId,
+      progressSeconds,
+      durationSeconds,
+      season,
+      episode,
+      device,
+      clientHour,
+      sessionId,
+      impressionId,
+    } = this.validate(watchProgressBodySchema, req.body);
     const result = await this.userService.recordWatchProgress(
       userId,
       movieId,
       progressSeconds,
       durationSeconds,
       season,
-      episode
+      episode,
+      {
+        device,
+        clientHour,
+        sessionId,
+        impressionId,
+      }
     );
     res.json(result);
   }

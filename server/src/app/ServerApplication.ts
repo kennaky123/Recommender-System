@@ -7,7 +7,9 @@ import { AuthController } from '../controllers/AuthController';
 import { HealthController } from '../controllers/HealthController';
 import { InternalController } from '../controllers/InternalController';
 import { MovieController } from '../controllers/MovieController';
+import { OnboardingController } from '../controllers/OnboardingController';
 import { RecommendationController } from '../controllers/RecommendationController';
+import { TelemetryController } from '../controllers/TelemetryController';
 import { UserController } from '../controllers/UserController';
 import { JwtAuthMiddleware } from '../middleware/JwtAuthMiddleware';
 import { DatabaseConnection } from '../repositories/DatabaseConnection';
@@ -15,16 +17,24 @@ import { DatabaseSeeder } from '../repositories/DatabaseSeeder';
 import { DrizzleMediaRepository } from '../repositories/DrizzleMediaRepository';
 import { IMediaRepository } from '../repositories/IMediaRepository';
 import { InMemoryMediaRepository } from '../repositories/InMemoryMediaRepository';
-import { IModelArtifactRepository } from '../repositories/interfaces/RepositoryInterfaces';
+import {
+  IModelArtifactRepository,
+  ITelemetryRepository,
+} from '../repositories/interfaces/RepositoryInterfaces';
 import {
   ModelArtifactRepository,
   NullModelArtifactRepository,
 } from '../repositories/ModelArtifactRepository';
+import {
+  DrizzleTelemetryRepository,
+  InMemoryTelemetryRepository,
+} from '../repositories/TelemetryRepository';
 import { AuthService } from '../services/auth/AuthService';
 import { BcryptPasswordHasher } from '../services/auth/BcryptPasswordHasher';
 import { JwtTokenProvider } from '../services/auth/JwtTokenProvider';
 import { ArtworkResolverService } from '../services/ArtworkResolverService';
 import { CatalogService } from '../services/CatalogService';
+import { OnboardingService } from '../services/OnboardingService';
 import { BaselineBiasStrategy } from '../services/recommendation/BaselineBiasStrategy';
 import { ContextAwareStrategy } from '../services/recommendation/ContextAwareStrategy';
 import { CritiqueRelaxationService } from '../services/recommendation/CritiqueRelaxationService';
@@ -64,6 +74,7 @@ export class ServerApplication {
   private async initializeRepository(): Promise<{
     repository: IMediaRepository;
     artifactRepo: IModelArtifactRepository;
+    telemetryRepo: ITelemetryRepository;
   }> {
     const db = DatabaseConnection.getInstance(this.config);
     const seeder = new DatabaseSeeder(db);
@@ -75,6 +86,7 @@ export class ServerApplication {
       return {
         repository: new DrizzleMediaRepository(db),
         artifactRepo: new ModelArtifactRepository(db),
+        telemetryRepo: new DrizzleTelemetryRepository(db),
       };
     } catch (err) {
       console.warn(
@@ -83,6 +95,7 @@ export class ServerApplication {
       return {
         repository: new InMemoryMediaRepository(),
         artifactRepo: new NullModelArtifactRepository(),
+        telemetryRepo: new InMemoryTelemetryRepository(),
       };
     }
   }
@@ -94,7 +107,8 @@ export class ServerApplication {
   }
 
   public async start(): Promise<void> {
-    const { repository, artifactRepo } = await this.initializeRepository();
+    const { repository, artifactRepo, telemetryRepo } =
+      await this.initializeRepository();
     const artifactStore = new ModelArtifactStore(artifactRepo);
     const externalProvider = new TmdbApiClient(this.config);
     const artworkResolver = new ArtworkResolverService(externalProvider);
@@ -140,6 +154,7 @@ export class ServerApplication {
       critiqueService,
       artworkResolver,
       catalogRepo: repository,
+      telemetryRepo,
     });
 
     const catalogService = new CatalogService({
@@ -158,8 +173,19 @@ export class ServerApplication {
       watchlistRepo: repository,
       watchHistoryRepo: repository,
       userProfileRepo: repository,
+      telemetryRepo,
       recommender,
       cacheInvalidator: recommender,
+    });
+
+    const onboardingService = new OnboardingService({
+      catalogRepo: repository,
+      ratingRepo: repository,
+      onboardingRepo: repository,
+      telemetryRepo,
+      cacheInvalidator: recommender,
+      recommender,
+      artworkResolver,
     });
 
     const tokenProvider = new JwtTokenProvider(this.config);
@@ -180,6 +206,8 @@ export class ServerApplication {
       new MovieController(catalogService),
       new RecommendationController(recommender, authMiddleware),
       new UserController(userService, authMiddleware),
+      new OnboardingController(onboardingService, authMiddleware),
+      new TelemetryController(telemetryRepo, authMiddleware),
       new InternalController(artifactStore, recommender, authMiddleware),
     ]);
 

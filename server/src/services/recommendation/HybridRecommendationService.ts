@@ -7,6 +7,9 @@ import {
   NavCategory,
   RecommendationContextInput,
   RecommendationFeedDTO,
+  RecommendationImpressionInput,
+  RecommendationPlacement,
+  RecommendationSessionInput,
   RecommendedMovieDTO,
 } from '../../domain/types';
 import { UserEntity } from '../../domain/UserEntity';
@@ -14,6 +17,7 @@ import {
   IMediaCatalogRepository,
   IRatingRepository,
   IStorageStatusProvider,
+  ITelemetryRepository,
   IUserProfileRepository,
   IWatchHistoryRepository,
   IWatchlistRepository,
@@ -62,6 +66,7 @@ export interface HybridRecommenderDeps {
   strategies?: IScoringStrategy[];
   artworkResolver?: IArtworkResolver;
   catalogRepo?: IMediaCatalogRepository;
+  telemetryRepo?: ITelemetryRepository;
 }
 
 /**
@@ -204,6 +209,70 @@ export class HybridRecommendationService
       : (counts[mid - 1] + counts[mid]) / 2;
   }
 
+  private async attachSilentSession(
+    placement: RecommendationPlacement,
+    items: RecommendedMovieDTO[],
+    meta: {
+      userId: number;
+      activeStrategy: string;
+      contextPayload: RecommendationSessionInput['contextPayload'];
+    }
+  ): Promise<{ sessionId?: string; items: RecommendedMovieDTO[] }> {
+    const telemetryRepo = this.deps.telemetryRepo;
+    if (!telemetryRepo || items.length === 0) {
+      return { items };
+    }
+
+    const impressions: RecommendationImpressionInput[] = items
+      .map((item, position) => ({ item, position }))
+      .filter(({ item }) => item.id > 0)
+      .map(({ item, position }) => ({
+        movieId: item.id,
+        position,
+        predictedScore: Number.isFinite(item.matchScore)
+          ? Number((0.5 + ((item.matchScore - 68) / 31) * 4.5).toFixed(4))
+          : null,
+        matchScore: item.matchScore,
+        assignedTeam: 'SINGLE' as const,
+        sourceAlgorithm: meta.activeStrategy,
+        explanationCode: item.explanationCode ?? null,
+        explanationText: item.matchReason ?? null,
+      }));
+
+    if (impressions.length === 0) {
+      return { items };
+    }
+
+    try {
+      const persisted = await telemetryRepo.recordSessionWithImpressions({
+        userId: meta.userId,
+        placement,
+        activeStrategy: meta.activeStrategy,
+        contextPayload: meta.contextPayload,
+        interleavingConfig: null,
+        impressions,
+      });
+
+      const attributed = items.map((item, position) => {
+        const impressionId = persisted.impressionIdsByPosition.get(position);
+        return impressionId !== undefined
+          ? {
+              ...item,
+              sessionId: persisted.sessionId,
+              impressionId,
+            }
+          : item;
+      });
+
+      return { sessionId: persisted.sessionId, items: attributed };
+    } catch (err) {
+      console.warn(
+        `[Telemetry] Failed to persist silent session (${placement}): ${(err as Error).message}`
+      );
+      return { items };
+    }
+  }
+
   public async generateFeed(
     userId: number,
     mood: MoodTag = 'all',
@@ -254,7 +323,7 @@ export class HybridRecommendationService
       .filter((m): m is MediaEntity => Boolean(m))
       .map((m) => this.scoreCandidate(m, context).dto);
 
-    const feed = this.deps.assembler.assemble({
+    let finalFeed = this.deps.assembler.assemble({
       scoredPool,
       continueWatching,
       myList,
@@ -271,53 +340,104 @@ export class HybridRecommendationService
       isAuthenticated: contextInput?.isAuthenticated,
     });
 
-    if (!this.deps.artworkResolver) {
-      return feed;
+    if (this.deps.artworkResolver) {
+      const resolver = this.deps.artworkResolver;
+      const persist = this.deps.catalogRepo
+        ? (id: number, backdropUrl: string) =>
+            this.deps.catalogRepo!.updateMediaEnrichment(id, { backdropUrl })
+        : undefined;
+
+      const allFeedItems: RecommendedMovieDTO[] = [
+        finalFeed.heroFeatured,
+        ...finalFeed.continueWatching,
+        ...finalFeed.newForYou,
+        ...(finalFeed.becauseYouWatched?.items ?? []),
+        ...finalFeed.hiddenGems,
+        ...finalFeed.popularSuggestions,
+        ...finalFeed.myList,
+      ].filter((m): m is RecommendedMovieDTO => Boolean(m));
+      const hydratedList =
+        allFeedItems.length > 0
+          ? await resolver.hydrateItems(allFeedItems, persist)
+          : [];
+      const urlById = new Map(hydratedList.map((m) => [m.id, m.backdropUrl]));
+      const applyUrl = (m: RecommendedMovieDTO): RecommendedMovieDTO => {
+        const nextUrl = urlById.get(m.id);
+        return nextUrl && nextUrl !== m.backdropUrl
+          ? { ...m, backdropUrl: nextUrl }
+          : m;
+      };
+
+      finalFeed = {
+        ...finalFeed,
+        heroFeatured: finalFeed.heroFeatured
+          ? applyUrl(finalFeed.heroFeatured)
+          : finalFeed.heroFeatured,
+        continueWatching: finalFeed.continueWatching.map(applyUrl),
+        newForYou: finalFeed.newForYou.map(applyUrl),
+        becauseYouWatched: finalFeed.becauseYouWatched
+          ? {
+              ...finalFeed.becauseYouWatched,
+              items: finalFeed.becauseYouWatched.items.map(applyUrl),
+            }
+          : null,
+        hiddenGems: finalFeed.hiddenGems.map(applyUrl),
+        popularSuggestions: finalFeed.popularSuggestions.map(applyUrl),
+        myList: finalFeed.myList.map(applyUrl),
+      };
     }
 
-    const resolver = this.deps.artworkResolver;
-    const persist = this.deps.catalogRepo
-      ? (id: number, backdropUrl: string) =>
-          this.deps.catalogRepo!.updateMediaEnrichment(id, { backdropUrl })
-      : undefined;
-
-    const allFeedItems: RecommendedMovieDTO[] = [
-      feed.heroFeatured,
-      ...feed.continueWatching,
-      ...feed.newForYou,
-      ...(feed.becauseYouWatched?.items ?? []),
-      ...feed.hiddenGems,
-      ...feed.popularSuggestions,
-      ...feed.myList,
-    ].filter((m): m is RecommendedMovieDTO => Boolean(m));
-    const hydratedList =
-      allFeedItems.length > 0
-        ? await resolver.hydrateItems(allFeedItems, persist)
-        : [];
-    const urlById = new Map(hydratedList.map((m) => [m.id, m.backdropUrl]));
-    const applyUrl = (m: RecommendedMovieDTO): RecommendedMovieDTO => {
-      const nextUrl = urlById.get(m.id);
-      return nextUrl && nextUrl !== m.backdropUrl
-        ? { ...m, backdropUrl: nextUrl }
-        : m;
+    const activeStrategy = artifacts.isReady
+      ? user.ratingsCount >= 8
+        ? 'switching_hybrid_mmr'
+        : 'tfidf_cold_start_mmr'
+      : 'runtime_tfidf_fallback';
+    const sessionContext: RecommendationSessionInput['contextPayload'] = {
+      ...context.contextPayload,
+      category,
     };
 
+    const [heroSession, forYouSession, becauseSession, gemsSession] =
+      await Promise.all([
+        this.attachSilentSession(
+          'home_hero',
+          finalFeed.heroFeatured ? [finalFeed.heroFeatured] : [],
+          { userId, activeStrategy, contextPayload: sessionContext }
+        ),
+        this.attachSilentSession('home_for_you', finalFeed.newForYou, {
+          userId,
+          activeStrategy,
+          contextPayload: sessionContext,
+        }),
+        this.attachSilentSession(
+          'home_because_watched',
+          finalFeed.becauseYouWatched?.items ?? [],
+          {
+            userId,
+            activeStrategy: artifacts.isReady
+              ? 'item_knn_tfidf_because'
+              : 'runtime_because_fallback',
+            contextPayload: sessionContext,
+          }
+        ),
+        this.attachSilentSession('home_hidden_gems', finalFeed.hiddenGems, {
+          userId,
+          activeStrategy: 'hidden_gems_long_tail',
+          contextPayload: sessionContext,
+        }),
+      ]);
+
     return {
-      ...feed,
-      heroFeatured: feed.heroFeatured
-        ? applyUrl(feed.heroFeatured)
-        : feed.heroFeatured,
-      continueWatching: feed.continueWatching.map(applyUrl),
-      newForYou: feed.newForYou.map(applyUrl),
-      becauseYouWatched: feed.becauseYouWatched
+      ...finalFeed,
+      heroFeatured: heroSession.items[0] ?? finalFeed.heroFeatured,
+      newForYou: forYouSession.items,
+      becauseYouWatched: finalFeed.becauseYouWatched
         ? {
-            ...feed.becauseYouWatched,
-            items: feed.becauseYouWatched.items.map(applyUrl),
+            ...finalFeed.becauseYouWatched,
+            items: becauseSession.items,
           }
         : null,
-      hiddenGems: feed.hiddenGems.map(applyUrl),
-      popularSuggestions: feed.popularSuggestions.map(applyUrl),
-      myList: feed.myList.map(applyUrl),
+      hiddenGems: gemsSession.items,
     };
   }
 
@@ -480,9 +600,51 @@ export class HybridRecommendationService
       items = await this.deps.artworkResolver.hydrateItems(items, persist);
     }
 
+    const critiqueContext: RecommendationSessionInput['contextPayload'] = {
+      ...context.contextPayload,
+      category: 'discover',
+      critiqueApplied: {
+        maxRuntimeMinutes: input.maxRuntimeMinutes,
+        minYear: input.minYear,
+        preferHiddenGem: input.preferHiddenGem,
+        genre: input.genre,
+        mood: input.mood,
+      },
+    };
+    const attached = await this.attachSilentSession('discover_critique', items, {
+      userId,
+      activeStrategy: artifacts.isReady
+        ? 'critique_hybrid_mmr'
+        : 'critique_runtime_fallback',
+      contextPayload: critiqueContext,
+    });
+    const sessionId = attached.sessionId ?? crypto.randomUUID();
+    const targetMovieId = input.baseMovieId ?? attached.items[0]?.id;
+    if (this.deps.telemetryRepo && targetMovieId && targetMovieId > 0) {
+      try {
+        await this.deps.telemetryRepo.logEvents(userId, [
+          {
+            movieId: targetMovieId,
+            sessionId: attached.sessionId,
+            impressionId: attached.items.find((m) => m.id === targetMovieId)
+              ?.impressionId,
+            eventType: 'critique_apply',
+            contextPayload: {
+              ...critiqueContext,
+              relaxedConstraints,
+            },
+          },
+        ]);
+      } catch (err) {
+        console.warn(
+          `[Telemetry] Failed to log critique_apply: ${(err as Error).message}`
+        );
+      }
+    }
+
     return {
-      sessionId: crypto.randomUUID(),
-      items,
+      sessionId,
+      items: attached.items,
       relaxedConstraints,
       totalMatchedBeforeRelax,
     };
@@ -508,13 +670,23 @@ export class HybridRecommendationService
       user,
       artifacts
     );
-    return this.deps.assembler.rankSimilarFromPool(
+    const ranked = this.deps.assembler.rankSimilarFromPool(
       target,
       candidates,
       snapshot,
       limit,
       artifacts
     );
+    const attached = await this.attachSilentSession('detail_similar', ranked, {
+      userId,
+      activeStrategy: artifacts.isReady
+        ? 'item_knn_tfidf_similar'
+        : 'runtime_similar_fallback',
+      contextPayload: {
+        category: 'detail',
+      },
+    });
+    return attached.items;
   }
 
   private buildSimilarCandidatePool(
