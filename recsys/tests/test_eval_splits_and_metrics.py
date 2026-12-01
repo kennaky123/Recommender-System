@@ -98,3 +98,91 @@ def test_temporal_expanding_kfold_produces_5_non_leaking_expanding_folds_and_rej
 
     cfg_kfold = build_split_config_payload("temporal_expanding_5fold", n_folds=5, min_train_ratings=5)
     assert cfg_kfold["nFolds"] == 5
+
+
+import math
+from recsys.evaluation.metrics import (
+    compute_accuracy_metrics,
+    compute_ranking_metrics_for_user,
+    evaluate_predictions,
+)
+
+
+def test_ranking_metrics_match_exact_manual_calculation():
+    # Recommended [10, 20, 30, 40], relevant={20, 40}, K=4
+    res = compute_ranking_metrics_for_user([10, 20, 30, 40], {20, 40}, k=4)
+    assert math.isclose(res["precision"], 0.5)
+    assert math.isclose(res["recall"], 1.0)
+    assert math.isclose(res["f1"], 2.0 * 0.5 * 1.0 / 1.5, rel_tol=1e-9)
+    assert math.isclose(res["mrr"], 0.5)
+    expected_dcg = 1.0 / math.log2(3) + 1.0 / math.log2(5)
+    expected_idcg = 1.0 / math.log2(2) + 1.0 / math.log2(3)
+    assert math.isclose(res["ndcg"], expected_dcg / expected_idcg, rel_tol=1e-6)
+
+    # Deduplication & k <= 0 edge cases
+    zero_res = compute_ranking_metrics_for_user([10, 20], {20}, k=0)
+    assert all(val == 0.0 for val in zero_res.values())
+    dedup_res = compute_ranking_metrics_for_user([20, 20, 10], {20}, k=2)
+    assert math.isclose(dedup_res["precision"], 0.5)
+    assert math.isclose(dedup_res["recall"], 1.0)
+
+
+def test_evaluate_predictions_computes_all_12_metrics_and_handles_zero_relevant_users_and_empty_vecs():
+    acc = compute_accuracy_metrics([4.0, 2.0], [3.0, 3.0])
+    assert math.isclose(acc["rmse"], 1.0)
+    assert math.isclose(acc["mae"], 1.0)
+    assert math.isclose(acc["nmae"], 1.0 / 4.5, rel_tol=1e-9)
+
+    preds_df = pd.DataFrame([
+        # User 1 has 1 relevant item (movie 20, rating 4.5 >= 4.0) and 1 non-relevant (movie 30, rating 2.5)
+        {"user_id": 1, "movie_id": 20, "rating": 4.5, "predicted_rating": 4.0},
+        {"user_id": 1, "movie_id": 30, "rating": 2.5, "predicted_rating": 3.0},
+        # User 2 has ZERO relevant test items (all < 4.0) -> must be excluded from ranking/serendipity denominator
+        {"user_id": 2, "movie_id": 10, "rating": 2.0, "predicted_rating": 2.5},
+    ])
+    recs_by_user = {
+        1: [10, 20],  # movie 10 is popular, movie 20 is serendipitous relevant hit
+        2: [30, 40],  # movie 40 has empty TF-IDF vector
+    }
+    movie_vecs = {
+        10: {"sci-fi": 1.0},
+        20: {"drama": 1.0},
+        30: {"comedy": 1.0},
+        40: {},
+    }
+    train_counts = {10: 50, 20: 2, 30: 10, 40: 1}
+    eval_res = evaluate_predictions(
+        preds_df,
+        recs_by_user,
+        all_movie_ids=[10, 20, 30, 40, 50],
+        movie_tfidf_vecs=movie_vecs,
+        train_item_user_counts=train_counts,
+        popularity_top_k={2: {10, 30}},  # mapping[int, set[int]] variant
+        n_train_users=10,  # smaller than max(train_counts)=50 to verify negative-novelty guard
+        k_values=(2,),
+        relevance_threshold=4.0,
+    )
+
+    assert math.isclose(eval_res.accuracy.rmse, 0.5, rel_tol=1e-9)
+    assert math.isclose(eval_res.accuracy.mae, 0.5, rel_tol=1e-9)
+    assert math.isclose(eval_res.accuracy.nmae, 0.5 / 4.5, rel_tol=1e-9)
+
+    k2 = eval_res.by_k[2]
+    assert k2.n_ranking_users == 1  # User 2 excluded from ranking denominator
+    assert k2.n_total_users == 2
+    assert math.isclose(k2.precision_at_k, 0.5)
+    assert math.isclose(k2.recall_at_k, 1.0)
+    assert math.isclose(k2.catalog_coverage, 4.0 / 5.0)
+    assert math.isclose(k2.intra_list_diversity, 1.0)  # orthogonal / empty vectors => distance 1.0
+    assert k2.novelty >= 0.0 and math.isfinite(k2.novelty)
+    # Only movie 20 is in (L_2(1) \ {10, 30}) ∩ {20} => serendipity = 1 / 2 = 0.5
+    assert math.isclose(k2.serendipity, 0.5)
+
+    db_row = eval_res.to_db_row_dict(2)
+    expected_cols = {
+        "rmse", "mae", "nmae", "precision_at_k", "recall_at_k", "f1_at_k",
+        "mrr", "ndcg_at_k", "catalog_coverage", "intra_list_diversity",
+        "novelty", "serendipity",
+    }
+    assert set(db_row.keys()) == expected_cols
+    assert all(val is not None and math.isfinite(val) for val in db_row.values())
