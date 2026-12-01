@@ -2,11 +2,14 @@ import { MediaEntity } from '../../domain/MediaEntity';
 import {
   AuthResponseDTO,
   CatalogSort,
+  CritiqueRequestInput,
+  CritiqueResponseDTO,
   MoodTag,
   MovieDTO,
   NavCategory,
   PaginatedCatalogResult,
   PublicUserDTO,
+  RecommendationContextInput,
   RecommendationFeedDTO,
   RecommendedMovieDTO,
   UserRole,
@@ -57,13 +60,17 @@ export interface IRecommendationService {
   generateFeed(
     userId: number,
     mood?: MoodTag,
-    category?: NavCategory
+    category?: NavCategory,
+    contextInput?: RecommendationContextInput
   ): Promise<RecommendationFeedDTO>;
   getSimilarMedia(
     movieId: number,
     userId?: number,
     limit?: number
   ): Promise<RecommendedMovieDTO[]>;
+  critiqueRecommendations(
+    input: CritiqueRequestInput
+  ): Promise<CritiqueResponseDTO>;
 }
 
 export interface ICatalogService {

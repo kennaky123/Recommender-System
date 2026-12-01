@@ -27,10 +27,12 @@ import { ArtworkResolverService } from '../services/ArtworkResolverService';
 import { CatalogService } from '../services/CatalogService';
 import { BaselineBiasStrategy } from '../services/recommendation/BaselineBiasStrategy';
 import { ContextAwareStrategy } from '../services/recommendation/ContextAwareStrategy';
+import { CritiqueRelaxationService } from '../services/recommendation/CritiqueRelaxationService';
 import { FunkSvdStrategy } from '../services/recommendation/FunkSvdStrategy';
 import { HybridRecommendationService } from '../services/recommendation/HybridRecommendationService';
 import { ItemKnnAdjustedStrategy } from '../services/recommendation/ItemKnnAdjustedStrategy';
 import { MatchReasonExplainer } from '../services/recommendation/MatchReasonExplainer';
+import { MmrDiversityReranker } from '../services/recommendation/MmrDiversityReranker';
 import { ModelArtifactStore } from '../services/recommendation/ModelArtifactStore';
 import { RecommendationFeedAssembler } from '../services/recommendation/RecommendationFeedAssembler';
 import { RecommendationIndexStore } from '../services/recommendation/RecommendationIndexStore';
@@ -99,7 +101,9 @@ export class ServerApplication {
 
     const indexStore = new RecommendationIndexStore(repository, repository);
     const explainer = new MatchReasonExplainer();
-    const assembler = new RecommendationFeedAssembler();
+    const mmrReranker = new MmrDiversityReranker();
+    const critiqueService = new CritiqueRelaxationService(mmrReranker);
+    const assembler = new RecommendationFeedAssembler(mmrReranker, explainer);
 
     const baseline = new BaselineBiasStrategy();
     const funkSvd = new FunkSvdStrategy(baseline);
@@ -132,6 +136,8 @@ export class ServerApplication {
       orchestrator,
       explainer,
       assembler,
+      mmrReranker,
+      critiqueService,
       artworkResolver,
       catalogRepo: repository,
     });
@@ -172,7 +178,7 @@ export class ServerApplication {
       new HealthController(catalogService),
       new AuthController(authService),
       new MovieController(catalogService),
-      new RecommendationController(recommender),
+      new RecommendationController(recommender, authMiddleware),
       new UserController(userService, authMiddleware),
       new InternalController(artifactStore, recommender, authMiddleware),
     ]);
