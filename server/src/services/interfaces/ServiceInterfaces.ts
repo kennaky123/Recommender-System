@@ -7,11 +7,14 @@ import {
   MoodTag,
   MovieDTO,
   NavCategory,
+  OnboardingCandidateDTO,
+  OnboardingCompleteInput,
   PaginatedCatalogResult,
   PublicUserDTO,
   RecommendationContextInput,
   RecommendationFeedDTO,
   RecommendedMovieDTO,
+  UserProfile,
   UserRole,
   WatchProgressRecord,
 } from '../../domain/types';
@@ -150,4 +153,20 @@ export interface IAuthService {
   }): Promise<AuthResponseDTO>;
   login(input: { email: string; password: string }): Promise<AuthResponseDTO>;
   getCurrentUser(token: string): Promise<PublicUserDTO>;
+}
+
+export interface IOnboardingService {
+  getCandidates(): Promise<{
+    candidates: OnboardingCandidateDTO[];
+    availableGenres: string[];
+    availableMoods: MoodTag[];
+  }>;
+  completeOnboarding(
+    userId: number,
+    input: OnboardingCompleteInput
+  ): Promise<{
+    ok: true;
+    profile: UserProfile;
+    feed: RecommendationFeedDTO;
+  }>;
 }

@@ -93,3 +93,137 @@ test('TelemetryController accepts guest & JWT batch/single events and rejects in
     server.close();
   }
 });
+
+import { InMemoryMediaRepository } from '../../repositories/InMemoryMediaRepository';
+import { OnboardingService } from '../../services/OnboardingService';
+import { OnboardingController } from '../OnboardingController';
+
+test('OnboardingService selects up to 12 unique diverse candidates across 6 clusters even on 16-movie fallback', async () => {
+  const mediaRepo = new InMemoryMediaRepository();
+  const telemetryRepo = new InMemoryTelemetryRepository({ warn: () => {} });
+  let invalidated = 0;
+  const service = new OnboardingService({
+    catalogRepo: mediaRepo,
+    ratingRepo: mediaRepo,
+    onboardingRepo: mediaRepo,
+    telemetryRepo,
+    cacheInvalidator: { invalidateCache: () => { invalidated += 1; } },
+    recommender: {
+      generateFeed: async () => ({
+        heroFeatured: {} as never,
+        newForYou: [],
+        popularSuggestions: [],
+        becauseYouWatched: null,
+        continueWatching: [],
+        myList: [],
+        hiddenGems: [],
+        onboardingRequired: false,
+        storageMode: 'memory-fallback',
+        tmdbEnabled: false,
+        engineStats: {
+          totalMovies: 16,
+          totalRatings: 0,
+          userRatingsCount: 3,
+          weights: { contentBased: 0.65, collaborative: 0, popularityPrior: 0.25 },
+        },
+      }),
+      getSimilarMedia: async () => [],
+      critiqueRecommendations: async () => { throw new Error('unused'); },
+    },
+    artworkResolver: {
+      needsHydration: () => false,
+      hydrateItems: async (items) => items,
+    },
+  });
+
+  const { candidates, availableGenres, availableMoods } = await service.getCandidates();
+  assert.ok(candidates.length >= 8 && candidates.length <= 12);
+  assert.equal(new Set(candidates.map((c) => c.id)).size, candidates.length);
+  assert.ok(availableGenres.length >= 6);
+  assert.ok(!availableMoods.includes('all'));
+
+  const completed = await service.completeOnboarding(1, {
+    skipped: false,
+    preferredGenres: ['Sci-Fi', 'Thriller'],
+    preferredMoods: ['mind-bending'],
+    ratings: candidates.slice(0, 3).map((c) => ({ movieId: c.id, rating: 4.5 })),
+  });
+  assert.equal(completed.ok, true);
+  assert.equal(completed.profile.onboardingCompleted, true);
+  assert.equal(completed.feed.onboardingRequired, false);
+  assert.equal(invalidated, 1);
+  assert.equal(telemetryRepo.getBufferedEventCount(), 3);
+});
+
+test('OnboardingController requires JWT (401) and routes GET /candidates & POST /complete with authUser.userId', async () => {
+  const calls: Array<{ fn: string; userId?: number; skipped?: boolean }> = [];
+  const fakeOnboarding = {
+    getCandidates: async () => {
+      calls.push({ fn: 'candidates' });
+      return { candidates: [], availableGenres: ['Sci-Fi', 'Drama'], availableMoods: ['epic'] };
+    },
+    completeOnboarding: async (userId: number, input: { skipped: boolean }) => {
+      calls.push({ fn: 'complete', userId, skipped: input.skipped });
+      return {
+        ok: true as const,
+        profile: {
+          id: userId,
+          name: 'Elena',
+          avatarUrl: '',
+          role: 'user' as const,
+          onboardingCompleted: true,
+          preferredGenres: [],
+          preferredMoods: [],
+        },
+        feed: { onboardingRequired: false } as never,
+      };
+    },
+  };
+  const tokens = new JwtTokenProvider({ jwtSecret: 'test-secret', jwtExpiresIn: '1h' });
+  const mw = new JwtAuthMiddleware(tokens, 'internal');
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', new OnboardingController(fakeOnboarding as never, mw).getRouter());
+
+  const server = http.createServer(app);
+  await new Promise<void>((r) => server.listen(0, r));
+  const port = (server.address() as { port: number }).port;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const r401a = await fetch(`${base}/api/onboarding/candidates`);
+    assert.equal(r401a.status, 401);
+    const r401b = await fetch(`${base}/api/onboarding/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ skipped: true }),
+    });
+    assert.equal(r401b.status, 401);
+
+    const jwt = tokens.sign({ userId: 42, email: 'e@spacex.vod', name: 'Elena', role: 'user' });
+    const candRes = await fetch(`${base}/api/onboarding/candidates`, {
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(candRes.status, 200);
+
+    const badComplete = await fetch(`${base}/api/onboarding/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwt}` },
+      body: JSON.stringify({ skipped: false, preferredGenres: ['Sci-Fi'], ratings: [] }),
+    });
+    assert.equal(badComplete.status, 400);
+
+    const skipRes = await fetch(`${base}/api/onboarding/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwt}` },
+      body: JSON.stringify({ skipped: true }),
+    });
+    assert.equal(skipRes.status, 200);
+    assert.deepEqual(calls, [
+      { fn: 'candidates' },
+      { fn: 'complete', userId: 42, skipped: true },
+    ]);
+  } finally {
+    server.close();
+  }
+});
