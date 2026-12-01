@@ -369,3 +369,20 @@ def test_run_latency_benchmark_measures_percentiles_and_fails_on_non_200_or_sla_
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_live_db_train_serve_parity_under_1e_3():
+    from recsys.db.artifact_loader import MissingActiveModelsError, load_active_artifacts
+    from recsys.db.connection import DatabaseConnectionError, db_connection
+    from recsys.verify_parity import run_parity_verification
+
+    try:
+        with db_connection() as conn:
+            load_active_artifacts(conn, require_all_models=True)
+    except (DatabaseConnectionError, MissingActiveModelsError) as exc:
+        pytest.skip(f"Live PostgreSQL/Domain B unavailable for parity check: {exc}")
+
+    report = run_parity_verification(seed=42, n_cold=10, n_warm=10, tolerance=1e-3)
+    assert report.passed is True, f"Parity failed: {report.failure_reasons}"
+    assert report.pair_count == 20
+    assert report.overall_max_abs_diff < 1e-3
