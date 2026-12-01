@@ -234,3 +234,111 @@ export interface PaginatedCatalogResult {
   tmdbEnabled?: boolean;
   source?: string;
 }
+
+export type RatingSource =
+  | 'movielens'
+  | 'explicit_ui'
+  | 'onboarding'
+  | 'persona_sim';
+
+export type RecommendationPlacement =
+  | 'home_hero'
+  | 'home_for_you'
+  | 'home_because_watched'
+  | 'home_hidden_gems'
+  | 'detail_similar'
+  | 'discover_critique';
+
+export type InteractionEventType =
+  | 'click'
+  | 'hover_focus'
+  | 'play_start'
+  | 'play_25'
+  | 'play_50'
+  | 'play_complete'
+  | 'watchlist_add'
+  | 'watchlist_remove'
+  | 'rate'
+  | 'critique_apply';
+
+export type OnboardingCandidateDTO = Pick<
+  MovieDTO,
+  | 'id'
+  | 'tmdbId'
+  | 'mediaType'
+  | 'title'
+  | 'year'
+  | 'runtimeMinutes'
+  | 'genres'
+  | 'moods'
+  | 'backdropUrl'
+  | 'synopsis'
+> & {
+  communityRating: number;
+  ratingCount: number;
+};
+
+export interface OnboardingCompleteInput {
+  skipped: boolean;
+  preferredGenres: string[];
+  preferredMoods: MoodTag[];
+  ratings: Array<{ movieId: number; rating: number }>;
+}
+
+export interface TelemetryEventInput {
+  movieId: number;
+  sessionId?: string;
+  impressionId?: number;
+  eventType: InteractionEventType;
+  eventValue?: number;
+  contextPayload?: Record<string, unknown>;
+}
+
+export interface WatchProgressContext {
+  device?: PlaybackDevice;
+  timeBucket?: TimeBucket;
+}
+
+export interface RecommendationImpressionInput {
+  movieId: number;
+  position: number;
+  predictedScore?: number | null;
+  matchScore?: number | null;
+  assignedTeam?: 'A' | 'B' | 'SINGLE';
+  sourceAlgorithm: string;
+  explanationCode?: string | null;
+  explanationText?: string | null;
+}
+
+export interface RecommendationSessionInput {
+  userId: number | null;
+  placement: RecommendationPlacement;
+  activeStrategy: string;
+  contextPayload: {
+    timeBucket?: TimeBucket;
+    clientHour?: number;
+    device?: PlaybackDevice | string;
+    mood?: string;
+    category?: string;
+    critiqueApplied?: {
+      maxRuntimeMinutes?: number;
+      minYear?: number;
+      preferHiddenGem?: boolean;
+      genre?: string;
+      mood?: string;
+    };
+  };
+  interleavingConfig?: {
+    method: 'team_draft';
+    algoA: string;
+    algoB: string;
+    firstTurn: 'A' | 'B';
+    listSize: number;
+  } | null;
+  impressions: RecommendationImpressionInput[];
+}
+
+export interface PersistedSessionResult {
+  sessionId: string;
+  impressionIdsByPosition: Map<number, number>;
+}

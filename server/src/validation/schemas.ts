@@ -276,6 +276,11 @@ export const submitRatingBodySchema = z.object({
     .number()
     .min(0.5, 'rating must be between 0.5 and 5.0')
     .max(5, 'rating must be between 0.5 and 5.0'),
+  sessionId: z.preprocess(emptyToUndefined, z.string().uuid().optional()),
+  impressionId: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().positive().optional()
+  ),
 });
 
 export const watchProgressBodySchema = z.object({
@@ -291,4 +296,105 @@ export const watchProgressBodySchema = z.object({
     .positive('durationSeconds must be > 0'),
   season: optionalPositiveInt(1),
   episode: optionalPositiveInt(1),
+  device: z.preprocess(emptyToUndefined, playbackDeviceSchema.optional()),
+  clientHour: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(0).max(23).optional()
+  ),
+  sessionId: z.preprocess(emptyToUndefined, z.string().uuid().optional()),
+  impressionId: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().positive().optional()
+  ),
 });
+
+export const interactionEventTypeSchema = z.enum([
+  'click',
+  'hover_focus',
+  'play_start',
+  'play_25',
+  'play_50',
+  'play_complete',
+  'watchlist_add',
+  'watchlist_remove',
+  'rate',
+  'critique_apply',
+]);
+
+export const onboardingCompleteBodySchema = z
+  .object({
+    skipped: z.boolean().default(false),
+    preferredGenres: z
+      .array(z.string().trim().min(1).max(60))
+      .max(12)
+      .default([]),
+    preferredMoods: z.array(moodTagSchema).max(6).default([]),
+    ratings: z
+      .array(
+        z.object({
+          movieId: z.coerce.number().int().positive(),
+          rating: z.coerce.number().min(0.5).max(5.0),
+        })
+      )
+      .max(24)
+      .default([]),
+  })
+  .superRefine((val, ctx) => {
+    if (!val.skipped && val.preferredGenres.length < 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['preferredGenres'],
+        message: 'Select at least 2 preferred genres or skip onboarding',
+      });
+    }
+  })
+  .transform((val) => {
+    const dedupedRatings = new Map<number, number>();
+    for (const item of val.ratings) {
+      dedupedRatings.set(item.movieId, item.rating);
+    }
+    const uniqueRatings = Array.from(dedupedRatings.entries())
+      .slice(0, 12)
+      .map(([movieId, rating]) => ({ movieId, rating }));
+    return {
+      skipped: val.skipped,
+      preferredGenres: Array.from(new Set(val.preferredGenres)),
+      preferredMoods: Array.from(
+        new Set(val.preferredMoods.filter((m) => m !== 'all'))
+      ),
+      ratings: uniqueRatings,
+    };
+  });
+
+export const telemetryEventItemSchema = z.object({
+  movieId: z.coerce.number().int().positive(),
+  sessionId: z.preprocess(emptyToUndefined, z.string().uuid().optional()),
+  impressionId: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().positive().optional()
+  ),
+  eventType: interactionEventTypeSchema,
+  eventValue: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().finite().optional()
+  ),
+  contextPayload: z.record(z.unknown()).optional(),
+});
+
+export const telemetryEventsBodySchema = z.preprocess(
+  (raw) => {
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      !Array.isArray(raw) &&
+      !('events' in raw) &&
+      ('movieId' in raw || 'eventType' in raw)
+    ) {
+      return { events: [raw] };
+    }
+    return raw;
+  },
+  z.object({
+    events: z.array(telemetryEventItemSchema).min(1).max(100),
+  })
+);

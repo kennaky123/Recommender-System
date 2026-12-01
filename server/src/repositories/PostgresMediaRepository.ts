@@ -8,11 +8,14 @@ import {
   MovieDTO,
   normalizeMoodTags,
   normalizeUserRole,
+  OnboardingCompleteInput,
   PaginatedCatalogResult,
   RatingRecord,
+  RatingSource,
   RecommendedMovieDTO,
   SearchPaginatedParams,
   UserProfile,
+  WatchProgressContext,
   WatchProgressRecord,
 } from '../domain/types';
 import { RatingValue, WatchProgressValue } from '../domain/ValueObjects';
@@ -312,15 +315,16 @@ export class PostgresMediaRepository implements IMediaRepository {
   public async upsertRating(
     userId: number,
     movieId: number,
-    rating: number
+    rating: number,
+    source: RatingSource = 'explicit_ui'
   ): Promise<void> {
     const normalized = RatingValue.create(rating);
     await this.pool.query(
-      `INSERT INTO ratings (user_id, movie_id, rating, rated_at)
-       VALUES ($1, $2, $3, NOW())
+      `INSERT INTO ratings (user_id, movie_id, rating, rated_at, source)
+       VALUES ($1, $2, $3, NOW(), $4)
        ON CONFLICT (user_id, movie_id)
-       DO UPDATE SET rating = EXCLUDED.rating, rated_at = NOW()`,
-      [userId, movieId, normalized.value]
+       DO UPDATE SET rating = EXCLUDED.rating, rated_at = NOW(), source = EXCLUDED.source`,
+      [userId, movieId, normalized.value, source]
     );
   }
 
@@ -354,7 +358,7 @@ export class PostgresMediaRepository implements IMediaRepository {
   public async getWatchHistory(userId: number): Promise<WatchProgressRecord[]> {
     const { rows } = await this.pool.query(
       `SELECT user_id, movie_id, progress_seconds, duration_seconds, progress_percent,
-              last_season, last_episode, updated_at
+              last_season, last_episode, completed, updated_at
        FROM watch_history WHERE user_id = $1 ORDER BY updated_at DESC`,
       [userId]
     );
@@ -366,6 +370,7 @@ export class PostgresMediaRepository implements IMediaRepository {
       progressPercent: Number(r.progress_percent),
       lastSeason: Number(r.last_season || 1),
       lastEpisode: Number(r.last_episode || 1),
+      completed: Boolean(r.completed),
       updatedAt: new Date(r.updated_at).toISOString(),
     }));
   }
@@ -376,14 +381,16 @@ export class PostgresMediaRepository implements IMediaRepository {
     progressSeconds: number,
     durationSeconds: number,
     season = 1,
-    episode = 1
+    episode = 1,
+    context?: WatchProgressContext
   ): Promise<WatchProgressRecord> {
     const progress = WatchProgressValue.create(progressSeconds, durationSeconds);
+    const completed = progress.progressPercent >= 90;
     const { rows } = await this.pool.query(
       `INSERT INTO watch_history (
         user_id, movie_id, progress_seconds, duration_seconds, progress_percent,
-        last_season, last_episode, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+        last_season, last_episode, updated_at, watch_count, completed, last_device, last_time_bucket
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), 1, $8, $9, $10)
       ON CONFLICT (user_id, movie_id)
       DO UPDATE SET
         progress_seconds = EXCLUDED.progress_seconds,
@@ -391,7 +398,11 @@ export class PostgresMediaRepository implements IMediaRepository {
         progress_percent = EXCLUDED.progress_percent,
         last_season = EXCLUDED.last_season,
         last_episode = EXCLUDED.last_episode,
-        updated_at = NOW()
+        updated_at = NOW(),
+        watch_count = watch_history.watch_count + 1,
+        completed = watch_history.completed OR EXCLUDED.completed,
+        last_device = COALESCE(EXCLUDED.last_device, watch_history.last_device),
+        last_time_bucket = COALESCE(EXCLUDED.last_time_bucket, watch_history.last_time_bucket)
       RETURNING *`,
       [
         userId,
@@ -401,6 +412,9 @@ export class PostgresMediaRepository implements IMediaRepository {
         progress.progressPercent,
         season,
         episode,
+        completed,
+        context?.device ?? null,
+        context?.timeBucket ?? null,
       ]
     );
     const r = rows[0];
@@ -412,8 +426,66 @@ export class PostgresMediaRepository implements IMediaRepository {
       progressPercent: Number(r.progress_percent),
       lastSeason: Number(r.last_season || 1),
       lastEpisode: Number(r.last_episode || 1),
+      completed: Boolean(r.completed),
       updatedAt: new Date(r.updated_at).toISOString(),
     };
+  }
+
+  public async completeOnboarding(
+    userId: number,
+    input: OnboardingCompleteInput
+  ): Promise<UserProfile> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      if (input.skipped) {
+        await client.query(
+          'UPDATE users SET onboarding_completed = TRUE WHERE id = $1',
+          [userId]
+        );
+      } else {
+        const cleanMoods = input.preferredMoods.filter((m) => m !== 'all');
+        await client.query(
+          `UPDATE users
+           SET onboarding_completed = TRUE,
+               preferred_genres = $2,
+               preferred_moods = $3
+           WHERE id = $1`,
+          [userId, input.preferredGenres, cleanMoods]
+        );
+        if (input.ratings.length > 0) {
+          const candidateIds = Array.from(
+            new Set(input.ratings.map((r) => r.movieId).filter((id) => id > 0))
+          );
+          if (candidateIds.length > 0) {
+            const validRes = await client.query<{ id: number }>(
+              'SELECT id FROM movies WHERE id = ANY($1::int[])',
+              [candidateIds]
+            );
+            const validIds = new Set(validRes.rows.map((row) => Number(row.id)));
+            for (const item of input.ratings) {
+              if (!validIds.has(item.movieId)) continue;
+              const normalized = RatingValue.create(item.rating);
+              await client.query(
+                `INSERT INTO ratings (user_id, movie_id, rating, rated_at, source)
+                 VALUES ($1, $2, $3, NOW(), 'onboarding')
+                 ON CONFLICT (user_id, movie_id)
+                 DO UPDATE SET rating = EXCLUDED.rating, rated_at = NOW(), source = 'onboarding'`,
+                [userId, item.movieId, normalized.value]
+              );
+            }
+          }
+        }
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    return this.getUserProfile(userId);
   }
 
   public async getUserProfile(userId: number): Promise<UserProfile> {
