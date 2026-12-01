@@ -1,6 +1,7 @@
 import React from 'react';
 import { RotateCcw, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { formatRelaxedMessage } from '@/lib/critiqueCopy';
 import { CritiqueRequest, MoodTag } from '@/types';
 
 const CRITIQUE_GENRES = [
@@ -20,19 +21,6 @@ const CRITIQUE_MOODS: Array<{ mood: Exclude<MoodTag, 'all'>; label: string }> = 
   { mood: 'fun', label: 'fun' },
   { mood: 'calm', label: 'calm' },
 ];
-
-function formatRelaxedMessage(constraints: string[]): string {
-  const labels = constraints.map((c) => {
-    if (c.includes('preferHiddenGem')) return 'ưu tiên phim ít phổ biến';
-    if (c.includes('minYear')) return 'mốc năm phát hành';
-    if (c.includes('maxRuntime')) return 'giới hạn thời lượng';
-    if (c.includes('secondary') || c.includes('fallback')) {
-      return 'một số tiêu chí phụ';
-    }
-    return c;
-  });
-  return `Đã nới lỏng nhẹ ${Array.from(new Set(labels)).join(', ')} để giữ đủ lựa chọn phù hợp cho bạn.`;
-}
 
 interface CritiqueBarProps {
   activeCritique: CritiqueRequest;

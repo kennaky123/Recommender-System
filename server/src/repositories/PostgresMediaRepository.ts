@@ -438,22 +438,35 @@ export class PostgresMediaRepository implements IMediaRepository {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+      let updatedRows = 0;
       if (input.skipped) {
-        await client.query(
-          'UPDATE users SET onboarding_completed = TRUE WHERE id = $1',
+        const res = await client.query(
+          'UPDATE users SET onboarding_completed = TRUE WHERE id = $1 RETURNING id',
           [userId]
         );
+        updatedRows = res.rowCount ?? res.rows.length;
       } else {
         const cleanMoods = input.preferredMoods.filter((m) => m !== 'all');
-        await client.query(
+        const res = await client.query(
           `UPDATE users
            SET onboarding_completed = TRUE,
                preferred_genres = $2,
                preferred_moods = $3
-           WHERE id = $1`,
+           WHERE id = $1
+           RETURNING id`,
           [userId, input.preferredGenres, cleanMoods]
         );
-        if (input.ratings.length > 0) {
+        updatedRows = res.rowCount ?? res.rows.length;
+      }
+
+      if (updatedRows === 0) {
+        throw Object.assign(
+          new Error(`User ${userId} does not exist — please sign in again`),
+          { statusCode: 401 }
+        );
+      }
+
+      if (!input.skipped && input.ratings.length > 0) {
           const candidateIds = Array.from(
             new Set(input.ratings.map((r) => r.movieId).filter((id) => id > 0))
           );
@@ -475,7 +488,6 @@ export class PostgresMediaRepository implements IMediaRepository {
               );
             }
           }
-        }
       }
       await client.query('COMMIT');
     } catch (err) {

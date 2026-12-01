@@ -227,3 +227,83 @@ test('OnboardingController requires JWT (401) and routes GET /candidates & POST 
     server.close();
   }
 });
+
+import { DrizzleMediaRepository } from '../../repositories/DrizzleMediaRepository';
+
+test('DrizzleMediaRepository.completeOnboarding rejects missing userId with 401 instead of falling back to user #1 or failing FK', async () => {
+  let insertedRatings = false;
+  const fakeDb = {
+    transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
+      const tx = {
+        update: () => ({
+          set: () => ({
+            where: () => ({
+              returning: async () => [],
+            }),
+          }),
+        }),
+        select: () => ({
+          from: () => ({
+            where: async () => [{ id: 1 }],
+          }),
+        }),
+        insert: () => {
+          insertedRatings = true;
+          return {
+            values: () => ({
+              onConflictDoUpdate: async () => {},
+            }),
+          };
+        },
+      };
+      return fn(tx);
+    },
+  };
+  const repo = new DrizzleMediaRepository({ db: fakeDb } as never);
+  await assert.rejects(
+    () =>
+      repo.completeOnboarding(999999, {
+        skipped: false,
+        preferredGenres: ['Sci-Fi', 'Drama'],
+        preferredMoods: ['epic'],
+        ratings: [{ movieId: 1, rating: 5 }],
+      }),
+    (err: unknown) => {
+      assert.equal((err as { statusCode?: number }).statusCode, 401);
+      return true;
+    }
+  );
+  assert.equal(insertedRatings, false);
+
+  const tokens = new JwtTokenProvider({ jwtSecret: 'test-secret', jwtExpiresIn: '1h' });
+  const mw = new JwtAuthMiddleware(tokens, 'internal');
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api',
+    new OnboardingController(
+      {
+        getCandidates: async () => ({ candidates: [], availableGenres: [], availableMoods: [] }),
+        completeOnboarding: async (uid, input) => {
+          const profile = await repo.completeOnboarding(uid, input);
+          return { ok: true, profile, feed: {} as never };
+        },
+      },
+      mw
+    ).getRouter()
+  );
+  const server = http.createServer(app);
+  await new Promise<void>((r) => server.listen(0, r));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const jwt = tokens.sign({ userId: 999999, email: 'stale@spacex.vod', name: 'Stale', role: 'user' });
+    const res = await fetch(`http://127.0.0.1:${port}/api/onboarding/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwt}` },
+      body: JSON.stringify({ skipped: true }),
+    });
+    assert.equal(res.status, 401);
+  } finally {
+    server.close();
+  }
+});

@@ -94,7 +94,10 @@ export class UserActivityService implements IUserActivityService {
         );
       }
     }
-    const feed = await this.deps.recommender.generateFeed(userId, 'all', 'home');
+    const feed = await this.deps.recommender.generateFeed(userId, 'all', 'home', {
+      isAuthenticated: true,
+      skipTelemetry: true,
+    });
     return { inMyList, feed };
   }
 
@@ -133,7 +136,10 @@ export class UserActivityService implements IUserActivityService {
         );
       }
     }
-    const feed = await this.deps.recommender.generateFeed(userId, 'all', 'home');
+    const feed = await this.deps.recommender.generateFeed(userId, 'all', 'home', {
+      isAuthenticated: true,
+      skipTelemetry: true,
+    });
     return { ok: true, movieId, rating, feed };
   }
 
@@ -211,7 +217,12 @@ export class UserActivityService implements IUserActivityService {
       }
     }
 
-    const feed = await this.deps.recommender.generateFeed(userId, 'all', 'home');
+    const feed = await this.deps.recommender.generateFeed(userId, 'all', 'home', {
+      isAuthenticated: true,
+      device: context?.device,
+      clientHour: context?.clientHour,
+      skipTelemetry: true,
+    });
     return { record, feed };
   }
 }

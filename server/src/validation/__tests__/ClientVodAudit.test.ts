@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const CLIENT_SRC = path.resolve(__dirname, '../../../../client/src');
 const FORBIDDEN_RECSYS_JARGON = /\b(Funk\s*SVD|Pearson|Slope\s*One|Item-kNN|User-kNN|TF-IDF|Borda|Bayesian|assigned_team|assignedTeam)\b/i;
@@ -56,4 +57,15 @@ test('client integrates OnboardingModal (auth-only on /), CritiqueBar, Hidden Ge
 
   const playerText = fs.readFileSync(path.join(CLIENT_SRC, 'components/VidLinkPlayerModal.tsx'), 'utf-8');
   assert.match(playerText, /play_start/);
+});
+
+test('formatRelaxedMessage renders server Vietnamese sentences directly without double-wrapping', async () => {
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/critiqueCopy.ts')).href;
+  const { formatRelaxedMessage } = (await import(modUrl)) as {
+    formatRelaxedMessage: (constraints: string[]) => string;
+  };
+  const serverSentence = 'Đã mở rộng thời lượng lên <= 120 phút để có thêm lựa chọn phù hợp';
+  const rendered = formatRelaxedMessage([serverSentence]);
+  assert.equal(rendered, serverSentence);
+  assert.doesNotMatch(rendered, /Đã nới lỏng nhẹ Đã/);
 });

@@ -33,9 +33,17 @@ export abstract class BaseController {
           });
           return;
         }
+        const rawStatus =
+          err instanceof Error &&
+          'statusCode' in err &&
+          typeof (err as { statusCode?: unknown }).statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 500;
+        const statusCode =
+          rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
         const message =
           err instanceof Error ? err.message : 'Internal server error';
-        res.status(500).json({ error: message });
+        res.status(statusCode).json({ error: message });
       });
     };
   }

@@ -166,3 +166,47 @@ test('UserActivityService invalidates cache only at >=50% progress and emits non
   assert.equal(lastEvent?.eventValue, 5);
   assert.equal(lastEvent?.impressionId, 7);
 });
+
+test('UserActivityService suppresses unviewed home impression logging while preserving auth/device context', async () => {
+  const telemetry = new InMemoryTelemetryRepository({ warn: () => {} });
+  const { mediaRepo, service } = createRecommender(telemetry);
+  let invalidations = 0;
+
+  const userService = new UserActivityService({
+    storageStatus: mediaRepo,
+    catalogRepo: mediaRepo,
+    ratingRepo: mediaRepo,
+    watchlistRepo: mediaRepo,
+    watchHistoryRepo: mediaRepo,
+    userProfileRepo: mediaRepo,
+    telemetryRepo: telemetry,
+    cacheInvalidator: {
+      invalidateCache: () => {
+        invalidations += 1;
+        service.invalidateCache();
+      },
+    },
+    recommender: service,
+  });
+
+  const progressRes = await userService.recordWatchProgress(
+    1,
+    2,
+    600,
+    1000,
+    1,
+    1,
+    { device: 'CREW TABLET', clientHour: 23 }
+  );
+  assert.equal(invalidations, 1);
+  assert.equal(progressRes.feed.onboardingRequired, true);
+  assert.equal(
+    telemetry.getBufferedSessions().length,
+    0,
+    'Mutation refresh feeds must not log unrendered home impressions'
+  );
+  assert.deepEqual(
+    telemetry.getBufferedEvents().map((e) => e.eventType),
+    ['play_25', 'play_50']
+  );
+});

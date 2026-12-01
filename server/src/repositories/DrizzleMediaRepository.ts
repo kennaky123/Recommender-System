@@ -528,6 +528,13 @@ export class DrizzleMediaRepository implements IMediaRepository {
           preferredMoods: users.preferredMoods,
         });
 
+      if (rows.length === 0) {
+        throw Object.assign(
+          new Error(`User ${userId} does not exist — please sign in again`),
+          { statusCode: 401 }
+        );
+      }
+
       if (!input.skipped && input.ratings.length > 0) {
         const candidateIds = Array.from(
           new Set(input.ratings.map((r) => r.movieId).filter((id) => id > 0))

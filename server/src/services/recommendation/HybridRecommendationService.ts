@@ -387,6 +387,10 @@ export class HybridRecommendationService
       };
     }
 
+    if (contextInput?.skipTelemetry) {
+      return finalFeed;
+    }
+
     const activeStrategy = artifacts.isReady
       ? user.ratingsCount >= 8
         ? 'switching_hybrid_mmr'

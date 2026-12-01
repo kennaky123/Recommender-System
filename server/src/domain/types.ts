@@ -193,6 +193,7 @@ export interface RecommendationContextInput {
   clientHour?: number;
   device?: PlaybackDevice;
   isAuthenticated?: boolean;
+  skipTelemetry?: boolean;
 }
 
 export interface CritiqueRequestInput {

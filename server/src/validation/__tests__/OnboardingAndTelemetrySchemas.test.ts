@@ -123,3 +123,22 @@ test('InMemoryMediaRepository.completeOnboarding ignores invalid movieIds and up
   });
   assert.equal(done.completed, true);
 });
+
+test('onboardingCompleteBodySchema rejects duplicate or case-variant genres when skipped=false', () => {
+  assert.throws(() =>
+    onboardingCompleteBodySchema.parse({
+      skipped: false,
+      preferredGenres: ['Sci-Fi', 'Sci-Fi'],
+      preferredMoods: [],
+      ratings: [],
+    })
+  );
+  assert.throws(() =>
+    onboardingCompleteBodySchema.parse({
+      skipped: false,
+      preferredGenres: ['Sci-Fi', ' sci-fi '],
+      preferredMoods: [],
+      ratings: [],
+    })
+  );
+});

@@ -340,11 +340,14 @@ export const onboardingCompleteBodySchema = z
       .default([]),
   })
   .superRefine((val, ctx) => {
-    if (!val.skipped && val.preferredGenres.length < 2) {
+    const distinctGenres = new Set(
+      val.preferredGenres.map((g) => g.trim().toLowerCase()).filter(Boolean)
+    );
+    if (!val.skipped && distinctGenres.size < 2) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['preferredGenres'],
-        message: 'Select at least 2 preferred genres or skip onboarding',
+        message: 'Select at least 2 distinct preferred genres or skip onboarding',
       });
     }
   })
@@ -356,9 +359,17 @@ export const onboardingCompleteBodySchema = z
     const uniqueRatings = Array.from(dedupedRatings.entries())
       .slice(0, 12)
       .map(([movieId, rating]) => ({ movieId, rating }));
+    const genreMap = new Map<string, string>();
+    for (const g of val.preferredGenres) {
+      const trimmed = g.trim();
+      const key = trimmed.toLowerCase();
+      if (trimmed && !genreMap.has(key)) {
+        genreMap.set(key, trimmed);
+      }
+    }
     return {
       skipped: val.skipped,
-      preferredGenres: Array.from(new Set(val.preferredGenres)),
+      preferredGenres: Array.from(genreMap.values()),
       preferredMoods: Array.from(
         new Set(val.preferredMoods.filter((m) => m !== 'all'))
       ),
