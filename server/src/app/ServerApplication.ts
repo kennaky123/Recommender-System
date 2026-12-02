@@ -48,6 +48,7 @@ import { RecommendationFeedAssembler } from '../services/recommendation/Recommen
 import { RecommendationIndexStore } from '../services/recommendation/RecommendationIndexStore';
 import { SlopeOneStrategy } from '../services/recommendation/SlopeOneStrategy';
 import { SwitchingHybridOrchestrator } from '../services/recommendation/SwitchingHybridOrchestrator';
+import { TeamDraftInterleavingService } from '../services/recommendation/TeamDraftInterleavingService';
 import { TfidfContentStrategy } from '../services/recommendation/TfidfContentStrategy';
 import { UserKnnStrategy } from '../services/recommendation/UserKnnStrategy';
 import { TmdbApiClient } from '../services/TmdbApiClient';
@@ -155,6 +156,8 @@ export class ServerApplication {
       artworkResolver,
       catalogRepo: repository,
       telemetryRepo,
+      interleavingService: new TeamDraftInterleavingService(),
+      interleavingConfig: this.config,
     });
 
     const catalogService = new CatalogService({

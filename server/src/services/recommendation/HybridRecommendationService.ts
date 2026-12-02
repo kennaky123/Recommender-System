@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { IInterleavingConfig } from '../../config/IConfig';
+import { InterleavingConfig } from '../../db/drizzleSchema';
 import { MediaEntity } from '../../domain/MediaEntity';
 import {
   CritiqueRequestInput,
@@ -47,7 +49,15 @@ import {
   RecommendationIndexSnapshot,
   RecommendationIndexStore,
 } from './RecommendationIndexStore';
-import { SwitchingHybridOrchestrator } from './SwitchingHybridOrchestrator';
+import {
+  ScoringMode,
+  SwitchingHybridOrchestrator,
+} from './SwitchingHybridOrchestrator';
+import {
+  InterleavingTeam,
+  TeamDraftInterleavingService,
+  TeamDraftResult,
+} from './TeamDraftInterleavingService';
 
 export interface HybridRecommenderDeps {
   storageStatus: IStorageStatusProvider;
@@ -67,7 +77,19 @@ export interface HybridRecommenderDeps {
   artworkResolver?: IArtworkResolver;
   catalogRepo?: IMediaCatalogRepository;
   telemetryRepo?: ITelemetryRepository;
+  interleavingService?: TeamDraftInterleavingService;
+  interleavingConfig?: IInterleavingConfig;
+  interleavingRng?: () => number;
 }
+
+const SINGLE_MODE_ALGOS = new Set<ScoringMode>([
+  'funk_svd',
+  'item_knn',
+  'user_knn',
+  'slope_one',
+  'tfidf_cb',
+  'baseline_bias',
+]);
 
 /**
  * Clean SOLID orchestrator coordinating IndexStore, ModelArtifactStore,
@@ -79,6 +101,7 @@ export class HybridRecommendationService
   private readonly deps: HybridRecommenderDeps;
   private readonly mmrReranker: MmrDiversityReranker;
   private readonly critiqueService: CritiqueRelaxationService;
+  private readonly warnedUnknownAlgos = new Set<string>();
 
   public constructor(deps: HybridRecommenderDeps) {
     this.deps = deps;
@@ -139,15 +162,15 @@ export class HybridRecommendationService
     };
   }
 
-  private scoreCandidate(
+  private toRecommendedDto(
     candidate: MediaEntity,
+    scored: {
+      score: number;
+      matchReason: string;
+      explanationCode: RecommendedMovieDTO['explanationCode'];
+    },
     context: ScoringContext
   ): { dto: RecommendedMovieDTO; relevance: number } {
-    const scored = this.deps.orchestrator.scoreCandidate(
-      candidate,
-      context,
-      'switching'
-    );
     const matchScore = Math.round(
       Math.max(72, Math.min(99, 68 + scored.score * 31))
     );
@@ -176,6 +199,114 @@ export class HybridRecommendationService
         ratingCount: stats.count,
       },
     };
+  }
+
+  private scoreCandidate(
+    candidate: MediaEntity,
+    context: ScoringContext,
+    mode: ScoringMode = 'switching'
+  ): { dto: RecommendedMovieDTO; relevance: number } {
+    const scored = this.deps.orchestrator.scoreCandidate(
+      candidate,
+      context,
+      mode
+    );
+    return this.toRecommendedDto(candidate, scored, context);
+  }
+
+  private selectHomeForYouCandidates(
+    candidates: MediaEntity[],
+    mood: MoodTag,
+    category: NavCategory,
+    user: UserEntity
+  ): MediaEntity[] {
+    const filterByCategory = (items: MediaEntity[]): MediaEntity[] => {
+      if (category === 'films') return items.filter((m) => m.mediaType === 'movie');
+      if (category === 'shows') return items.filter((m) => m.mediaType === 'tv');
+      return items;
+    };
+
+    const moodMatches =
+      mood === 'all' ? candidates : candidates.filter((m) => m.matchesMood(mood));
+    const categoryPool = filterByCategory(moodMatches);
+    const pool =
+      categoryPool.length > 0 ? categoryPool : filterByCategory(candidates);
+
+    const seenIds = new Set<number>([
+      ...user.historyRecords.map((h) => h.movieId),
+      ...user.getRatingsMap().keys(),
+    ]);
+    const unseen = pool.filter((m) => !seenIds.has(m.id));
+    return unseen.length >= 8 ? unseen : pool;
+  }
+
+  private rankCandidatesForAlgorithm(
+    candidates: MediaEntity[],
+    context: ScoringContext,
+    snapshot: RecommendationIndexSnapshot,
+    artifacts: ModelArtifactSnapshot,
+    algorithmName: string,
+    limit: number
+  ): RecommendedMovieDTO[] {
+    if (candidates.length === 0 || limit <= 0) return [];
+    const normalized = algorithmName.trim().toLowerCase();
+
+    if (normalized === 'borda_hybrid') {
+      return this.deps.orchestrator
+        .computeBordaScores(candidates, context)
+        .slice(0, limit)
+        .map(
+          (entry) =>
+            this.toRecommendedDto(
+              entry.candidate,
+              {
+                score: entry.score,
+                matchReason: entry.matchReason,
+                explanationCode: entry.explanationCode,
+              },
+              context
+            ).dto
+        );
+    }
+
+    if (normalized === 'switching_hybrid_mmr') {
+      const dtoById = new Map<number, RecommendedMovieDTO>();
+      const mmrCandidates: MmrScoredCandidate[] = candidates.map((m) => {
+        const { dto, relevance } = this.scoreCandidate(m, context, 'switching');
+        dtoById.set(m.id, dto);
+        return {
+          movieId: m.id,
+          primaryGenre: m.genres[0] ?? '',
+          genres: m.genres,
+          relevance,
+          tfidfVector: this.resolveVector(m.id, snapshot, artifacts),
+          bayesianAvg: snapshot.avgMap.get(m.id)?.bayesian ?? dto.communityRating,
+          ratingCount: dto.ratingCount,
+        };
+      });
+      return this.mmrReranker
+        .rerank(mmrCandidates, limit, MmrDiversityReranker.DEFAULT_LAMBDA_REL)
+        .map((c) => dtoById.get(c.movieId)!)
+        .filter((m): m is RecommendedMovieDTO => Boolean(m));
+    }
+
+    let mode: ScoringMode = 'switching';
+    if (normalized === 'switching_hybrid') {
+      mode = 'switching';
+    } else if (SINGLE_MODE_ALGOS.has(normalized as ScoringMode)) {
+      mode = normalized as ScoringMode;
+    } else if (!this.warnedUnknownAlgos.has(normalized)) {
+      this.warnedUnknownAlgos.add(normalized);
+      console.warn(
+        `[Interleaving] Unknown algorithm '${algorithmName}'; falling back to 'switching_hybrid'`
+      );
+    }
+
+    return candidates
+      .map((m) => this.scoreCandidate(m, context, mode))
+      .sort((a, b) => b.relevance - a.relevance || a.dto.id - b.dto.id)
+      .slice(0, limit)
+      .map((entry) => entry.dto);
   }
 
   private resolveVector(
@@ -216,6 +347,11 @@ export class HybridRecommendationService
       userId: number;
       activeStrategy: string;
       contextPayload: RecommendationSessionInput['contextPayload'];
+      interleavingConfig?: InterleavingConfig | null;
+      impressionMetaByPos?: Map<
+        number,
+        { assignedTeam: InterleavingTeam | 'SINGLE'; sourceAlgorithm: string }
+      >;
     }
   ): Promise<{ sessionId?: string; items: RecommendedMovieDTO[] }> {
     const telemetryRepo = this.deps.telemetryRepo;
@@ -226,18 +362,21 @@ export class HybridRecommendationService
     const impressions: RecommendationImpressionInput[] = items
       .map((item, position) => ({ item, position }))
       .filter(({ item }) => item.id > 0)
-      .map(({ item, position }) => ({
-        movieId: item.id,
-        position,
-        predictedScore: Number.isFinite(item.matchScore)
-          ? Number((0.5 + ((item.matchScore - 68) / 31) * 4.5).toFixed(4))
-          : null,
-        matchScore: item.matchScore,
-        assignedTeam: 'SINGLE' as const,
-        sourceAlgorithm: meta.activeStrategy,
-        explanationCode: item.explanationCode ?? null,
-        explanationText: item.matchReason ?? null,
-      }));
+      .map(({ item, position }) => {
+        const posMeta = meta.impressionMetaByPos?.get(position);
+        return {
+          movieId: item.id,
+          position,
+          predictedScore: Number.isFinite(item.matchScore)
+            ? Number((0.5 + ((item.matchScore - 68) / 31) * 4.5).toFixed(4))
+            : null,
+          matchScore: item.matchScore,
+          assignedTeam: posMeta?.assignedTeam ?? ('SINGLE' as const),
+          sourceAlgorithm: posMeta?.sourceAlgorithm ?? meta.activeStrategy,
+          explanationCode: item.explanationCode ?? null,
+          explanationText: item.matchReason ?? null,
+        };
+      });
 
     if (impressions.length === 0) {
       return { items };
@@ -249,7 +388,7 @@ export class HybridRecommendationService
         placement,
         activeStrategy: meta.activeStrategy,
         contextPayload: meta.contextPayload,
-        interleavingConfig: null,
+        interleavingConfig: meta.interleavingConfig ?? null,
         impressions,
       });
 
@@ -340,6 +479,55 @@ export class HybridRecommendationService
       isAuthenticated: contextInput?.isAuthenticated,
     });
 
+    let interleavingDraft: TeamDraftResult<RecommendedMovieDTO> | null = null;
+    const interleavingCfg = this.deps.interleavingConfig;
+    if (
+      interleavingCfg?.interleavingEnabled &&
+      this.deps.interleavingService &&
+      interleavingCfg.interleavingPlacement === 'home_for_you'
+    ) {
+      const forYouCandidates = this.selectHomeForYouCandidates(
+        candidates,
+        mood,
+        category,
+        user
+      );
+      if (forYouCandidates.length > 0) {
+        const algoA = interleavingCfg.interleavingAlgoA;
+        const algoB = interleavingCfg.interleavingAlgoB;
+        const listA = this.rankCandidatesForAlgorithm(
+          forYouCandidates,
+          context,
+          snapshot,
+          artifacts,
+          algoA,
+          8
+        );
+        const listB = this.rankCandidatesForAlgorithm(
+          forYouCandidates,
+          context,
+          snapshot,
+          artifacts,
+          algoB,
+          8
+        );
+        interleavingDraft = this.deps.interleavingService.draft(
+          listA,
+          listB,
+          algoA,
+          algoB,
+          8,
+          this.deps.interleavingRng
+        );
+        if (interleavingDraft.items.length > 0) {
+          finalFeed = {
+            ...finalFeed,
+            newForYou: interleavingDraft.items.map((entry) => entry.item),
+          };
+        }
+      }
+    }
+
     if (this.deps.artworkResolver) {
       const resolver = this.deps.artworkResolver;
       const persist = this.deps.catalogRepo
@@ -401,6 +589,19 @@ export class HybridRecommendationService
       category,
     };
 
+    const forYouImpressionMeta =
+      interleavingDraft && interleavingDraft.items.length > 0
+        ? new Map(
+            interleavingDraft.items.map((entry) => [
+              entry.position,
+              {
+                assignedTeam: entry.assignedTeam,
+                sourceAlgorithm: entry.sourceAlgorithm,
+              },
+            ])
+          )
+        : undefined;
+
     const [heroSession, forYouSession, becauseSession, gemsSession] =
       await Promise.all([
         this.attachSilentSession(
@@ -410,8 +611,12 @@ export class HybridRecommendationService
         ),
         this.attachSilentSession('home_for_you', finalFeed.newForYou, {
           userId,
-          activeStrategy,
+          activeStrategy: interleavingDraft
+            ? 'team_draft_interleaving'
+            : activeStrategy,
           contextPayload: sessionContext,
+          interleavingConfig: interleavingDraft?.config ?? null,
+          impressionMetaByPos: forYouImpressionMeta,
         }),
         this.attachSilentSession(
           'home_because_watched',
