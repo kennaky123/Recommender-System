@@ -2,24 +2,46 @@
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 import json
+import logging
 import math
 from pathlib import Path
 import re
+import time
 from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 from tabulate import tabulate
 
+from recsys.cli import configure_cli_logging, notify_cache_invalidation
+from recsys.config import REPO_ROOT, RecSysConfig, load_config
+from recsys.db import (
+    MODEL_TYPES,
+    db_connection,
+    load_dataset_from_csv,
+    load_dataset_from_db,
+)
 from recsys.evaluation.interleaving_analyzer import (
     InterleavingReport,
+    analyze_interleaving_sessions,
     compute_interleaving_stats,
 )
-from recsys.evaluation.runner import MetricRecord
+from recsys.evaluation.runner import (
+    MetricRecord,
+    get_git_commit_short,
+    run_offline_evaluation,
+)
 from recsys.evaluation.stats import sanitize_json_floats
+from recsys.simulation.personas import run_persona_suite
+from recsys.train import train_and_publish_models
+from recsys.verify_parity import run_parity_verification
+
+logger = logging.getLogger("recsys.reproduce_all")
 
 HypothesisStatus = Literal["PASS", "WARN", "FAIL", "SKIP"]
 EvidenceSource = Literal["real", "simulated", "n/a"]
@@ -890,6 +912,605 @@ def write_reproduce_artifacts(
     return md_path, json_path
 
 
+def _reconstruct_cohort_df_from_records(
+    records: Sequence[MetricRecord],
+    *,
+    fallback_source: str | None = None,
+) -> pd.DataFrame:
+    rows: list[dict[str, Any]] = []
+    seen_algos: set[str] = set()
+    for rec in records:
+        if rec.algorithm_name in seen_algos:
+            continue
+        extra = rec.extra_metrics if isinstance(rec.extra_metrics, Mapping) else {}
+        cohort_metrics = extra.get("cohortMetrics")
+        if not isinstance(cohort_metrics, Mapping) or not cohort_metrics:
+            continue
+        seen_algos.add(rec.algorithm_name)
+        src = extra.get("cohortSource") or fallback_source
+        for cohort_name in ("cold", "warm"):
+            block = cohort_metrics.get(cohort_name)
+            if not isinstance(block, Mapping):
+                continue
+            ndcg_val = _resolve_ndcg_value(block)
+            recall_val = _resolve_recall_value(block)
+            rows.append(
+                {
+                    "algorithm_name": rec.algorithm_name,
+                    "cohort": cohort_name,
+                    "ndcg_at_10": ndcg_val,
+                    "recall_at_10": recall_val,
+                    "rmse": _finite_float(block.get("rmse")),
+                    "n_users": block.get("nUsers"),
+                    "cohort_source": src,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _collect_chart_files(out_dir: Path) -> list[str]:
+    if not out_dir.is_dir():
+        return []
+    preferred = [
+        "rmse_comparison.png",
+        "ndcg_vs_ild_pareto.png",
+        "cold_vs_warm_ndcg.png",
+    ]
+    existing_pngs = sorted(p.name for p in out_dir.glob("*.png") if p.is_file())
+    ordered: list[str] = [name for name in preferred if name in existing_pngs]
+    for name in existing_pngs:
+        if name not in ordered:
+            ordered.append(name)
+    return ordered
+
+
+def _run_offline_and_persona_stages(
+    *,
+    dataset: Any,
+    conn: Any | None,
+    cfg: RecSysConfig,
+    effective_seed: int,
+    out_dir: Path,
+    placement: str,
+    steps: list[PipelineStepResult],
+) -> tuple[
+    dict[str, Any] | None,
+    dict[str, Any] | None,
+    Any | None,
+    InterleavingReport | None,
+]:
+    eval_80_20: dict[str, Any] | None = None
+    t0 = time.perf_counter()
+    try:
+        eval_80_20 = run_offline_evaluation(
+            dataset,
+            protocol="temporal_global_split",
+            cfg=cfg,
+            conn=conn,
+            output_dir=out_dir,
+            seed=effective_seed,
+            export_reports=True,
+            prefix_charts=False,
+        )
+        steps.append(
+            PipelineStepResult(
+                step_name="offline_80_20",
+                status="PASS",
+                duration_ms=int(round((time.perf_counter() - t0) * 1000)),
+                details={
+                    "protocol": "temporal_global_split",
+                    "runId": eval_80_20.get("run_id"),
+                    "cohortSource": eval_80_20.get("cohort_source"),
+                    "prefixCharts": False,
+                },
+            )
+        )
+    except Exception as exc:
+        logger.exception("offline_80_20 failed: %s", exc)
+        steps.append(
+            PipelineStepResult(
+                step_name="offline_80_20",
+                status="FAIL",
+                duration_ms=int(round((time.perf_counter() - t0) * 1000)),
+                details={"error": str(exc)},
+            )
+        )
+
+    eval_5fold: dict[str, Any] | None = None
+    t0 = time.perf_counter()
+    try:
+        eval_5fold = run_offline_evaluation(
+            dataset,
+            protocol="temporal_expanding_5fold",
+            cfg=cfg,
+            conn=conn,
+            output_dir=out_dir,
+            seed=effective_seed,
+            export_reports=True,
+            prefix_charts=True,
+        )
+        steps.append(
+            PipelineStepResult(
+                step_name="offline_5fold",
+                status="PASS",
+                duration_ms=int(round((time.perf_counter() - t0) * 1000)),
+                details={
+                    "protocol": "temporal_expanding_5fold",
+                    "runId": eval_5fold.get("run_id"),
+                    "prefixCharts": True,
+                },
+            )
+        )
+    except Exception as exc:
+        logger.exception("offline_5fold failed: %s", exc)
+        steps.append(
+            PipelineStepResult(
+                step_name="offline_5fold",
+                status="FAIL",
+                duration_ms=int(round((time.perf_counter() - t0) * 1000)),
+                details={"error": str(exc)},
+            )
+        )
+
+    persona_report: Any | None = None
+    t0 = time.perf_counter()
+    try:
+        persona_report = run_persona_suite(
+            conn,
+            dataset=dataset,
+            cfg=cfg,
+            seed=effective_seed,
+            output_dir=out_dir,
+        )
+        all_ok = bool(getattr(persona_report, "all_passed", False))
+        results_tuple = tuple(getattr(persona_report, "results", ()) or ())
+        steps.append(
+            PipelineStepResult(
+                step_name="persona",
+                status="PASS" if all_ok else "FAIL",
+                duration_ms=int(round((time.perf_counter() - t0) * 1000)),
+                details={
+                    "runId": getattr(persona_report, "run_id", None),
+                    "passedCount": sum(1 for r in results_tuple if getattr(r, "passed", False)),
+                    "totalCount": len(results_tuple),
+                    "allPassed": all_ok,
+                },
+            )
+        )
+    except Exception as exc:
+        logger.exception("persona suite failed: %s", exc)
+        steps.append(
+            PipelineStepResult(
+                step_name="persona",
+                status="FAIL",
+                duration_ms=int(round((time.perf_counter() - t0) * 1000)),
+                details={"error": str(exc)},
+            )
+        )
+
+    interleaving_report: InterleavingReport | None = None
+    t0 = time.perf_counter()
+    try:
+        interleaving_report = analyze_interleaving_sessions(
+            conn,
+            placement=placement,
+            output_dir=out_dir,
+            persist=conn is not None,
+        )
+        steps.append(
+            PipelineStepResult(
+                step_name="interleaving",
+                status="PASS" if interleaving_report.decisive_sessions > 0 else "WARN",
+                duration_ms=int(round((time.perf_counter() - t0) * 1000)),
+                details={
+                    "placement": placement,
+                    "totalSessions": interleaving_report.total_sessions,
+                    "decisiveSessions": interleaving_report.decisive_sessions,
+                    "runId": interleaving_report.run_id,
+                },
+            )
+        )
+    except Exception as exc:
+        logger.exception("interleaving analysis failed: %s", exc)
+        steps.append(
+            PipelineStepResult(
+                step_name="interleaving",
+                status="FAIL",
+                duration_ms=int(round((time.perf_counter() - t0) * 1000)),
+                details={"error": str(exc)},
+            )
+        )
+
+    return eval_80_20, eval_5fold, persona_report, interleaving_report
+
+
+def run_reproduce_all(
+    *,
+    cfg: RecSysConfig | None = None,
+    seed: int | None = None,
+    database_url: str | None = None,
+    offline_csv: bool = False,
+    csv_dir: Path | None = None,
+    output_dir: Path | None = None,
+    placement: str = "home_for_you",
+    skip_train: bool = False,
+    skip_parity: bool = False,
+    skip_invalidate: bool = False,
+    allow_simulated_h4: bool = True,
+    client_src_dir: Path | None = None,
+    recsys_pkg_dir: Path | None = None,
+) -> ReproduceAllReport:
+    """Orchestrate full Milestone 2-5 training, parity, offline eval, persona, interleaving, and H1-H4 report."""
+    run_start = time.perf_counter()
+    started_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    resolved_cfg = cfg or load_config()
+    effective_seed = resolved_cfg.seed if seed is None else int(seed)
+    out_dir = Path(output_dir) if output_dir is not None else resolved_cfg.reports_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    git_commit = get_git_commit_short(REPO_ROOT)
+
+    steps: list[PipelineStepResult] = []
+    eval_80_20: dict[str, Any] | None = None
+    eval_5fold: dict[str, Any] | None = None
+    persona_report: Any | None = None
+    interleaving_report: InterleavingReport | None = None
+
+    if offline_csv:
+        dataset = load_dataset_from_csv(csv_dir or resolved_cfg.default_csv_dir)
+
+        if skip_train:
+            steps.append(
+                PipelineStepResult("train", "SKIP", 0, {"reason": "--skip-train", "dryRun": True})
+            )
+        else:
+            t0 = time.perf_counter()
+            try:
+                train_report = train_and_publish_models(
+                    dataset,
+                    cfg=resolved_cfg,
+                    model_types=MODEL_TYPES,
+                    seed=effective_seed,
+                    conn=None,
+                )
+                steps.append(
+                    PipelineStepResult(
+                        "train",
+                        "PASS",
+                        int(round((time.perf_counter() - t0) * 1000)),
+                        {
+                            "dryRun": train_report.dry_run,
+                            "modelCount": len(train_report.models),
+                        },
+                    )
+                )
+            except Exception as exc:
+                logger.exception("train step failed: %s", exc)
+                steps.append(
+                    PipelineStepResult(
+                        "train",
+                        "FAIL",
+                        int(round((time.perf_counter() - t0) * 1000)),
+                        {"error": str(exc)},
+                    )
+                )
+
+        steps.append(
+            PipelineStepResult(
+                "verify_parity",
+                "SKIP",
+                0,
+                {"reason": "--offline-csv mode skips PostgreSQL/Node.js parity"},
+            )
+        )
+
+        eval_80_20, eval_5fold, persona_report, interleaving_report = (
+            _run_offline_and_persona_stages(
+                dataset=dataset,
+                conn=None,
+                cfg=resolved_cfg,
+                effective_seed=effective_seed,
+                out_dir=out_dir,
+                placement=placement,
+                steps=steps,
+            )
+        )
+    else:
+        db_url = database_url or resolved_cfg.database_url
+        with db_connection(db_url) as read_conn:
+            dataset = load_dataset_from_db(read_conn, exclude_synthetic=True)
+
+        if skip_train:
+            steps.append(
+                PipelineStepResult("train", "SKIP", 0, {"reason": "--skip-train"})
+            )
+        else:
+            t0 = time.perf_counter()
+            try:
+                train_report = train_and_publish_models(
+                    dataset,
+                    cfg=resolved_cfg,
+                    model_types=MODEL_TYPES,
+                    seed=effective_seed,
+                    conn_factory=lambda: db_connection(db_url),
+                )
+                invalidation_ok: bool | None = None
+                if not skip_invalidate:
+                    inv = notify_cache_invalidation(
+                        resolved_cfg.cache_invalidate_url,
+                        internal_api_token=resolved_cfg.internal_api_token,
+                    )
+                    invalidation_ok = inv.ok
+                steps.append(
+                    PipelineStepResult(
+                        "train",
+                        "PASS",
+                        int(round((time.perf_counter() - t0) * 1000)),
+                        {
+                            "dryRun": train_report.dry_run,
+                            "modelCount": len(train_report.models),
+                            "cacheInvalidationOk": invalidation_ok,
+                        },
+                    )
+                )
+            except Exception as exc:
+                logger.exception("train step failed: %s", exc)
+                steps.append(
+                    PipelineStepResult(
+                        "train",
+                        "FAIL",
+                        int(round((time.perf_counter() - t0) * 1000)),
+                        {"error": str(exc)},
+                    )
+                )
+
+        if skip_parity:
+            steps.append(
+                PipelineStepResult("verify_parity", "SKIP", 0, {"reason": "--skip-parity"})
+            )
+        else:
+            t0 = time.perf_counter()
+            try:
+                parity_report = run_parity_verification(
+                    database_url=db_url,
+                    seed=effective_seed,
+                    n_cold=10,
+                    n_warm=10,
+                    tolerance=1e-3,
+                )
+                steps.append(
+                    PipelineStepResult(
+                        "verify_parity",
+                        "PASS" if parity_report.passed else "FAIL",
+                        int(round((time.perf_counter() - t0) * 1000)),
+                        {
+                            "pairCount": parity_report.pair_count,
+                            "overallMaxAbsDiff": parity_report.overall_max_abs_diff,
+                            "tolerance": parity_report.tolerance,
+                            "failureReasons": list(parity_report.failure_reasons),
+                        },
+                    )
+                )
+            except Exception as exc:
+                logger.exception("verify_parity failed: %s", exc)
+                steps.append(
+                    PipelineStepResult(
+                        "verify_parity",
+                        "FAIL",
+                        int(round((time.perf_counter() - t0) * 1000)),
+                        {"error": str(exc)},
+                    )
+                )
+
+        with db_connection(db_url) as eval_conn:
+            eval_80_20, eval_5fold, persona_report, interleaving_report = (
+                _run_offline_and_persona_stages(
+                    dataset=dataset,
+                    conn=eval_conn,
+                    cfg=resolved_cfg,
+                    effective_seed=effective_seed,
+                    out_dir=out_dir,
+                    placement=placement,
+                    steps=steps,
+                )
+            )
+
+    summary_80_20_df = (
+        eval_80_20.get("summary_df")
+        if isinstance(eval_80_20, Mapping)
+        and isinstance(eval_80_20.get("summary_df"), pd.DataFrame)
+        else pd.DataFrame()
+    )
+    records_80_20 = (
+        eval_80_20.get("records", ()) if isinstance(eval_80_20, Mapping) else ()
+    )
+    cohort_source = (
+        eval_80_20.get("cohort_source") if isinstance(eval_80_20, Mapping) else None
+    )
+    cohort_df = (
+        eval_80_20.get("cohort_summary_df")
+        if isinstance(eval_80_20, Mapping)
+        and isinstance(eval_80_20.get("cohort_summary_df"), pd.DataFrame)
+        else pd.DataFrame()
+    )
+    if cohort_df.empty and records_80_20:
+        cohort_df = _reconstruct_cohort_df_from_records(
+            records_80_20, fallback_source=cohort_source
+        )
+
+    summary_5fold_df = (
+        eval_5fold.get("summary_df")
+        if isinstance(eval_5fold, Mapping)
+        and isinstance(eval_5fold.get("summary_df"), pd.DataFrame)
+        else pd.DataFrame()
+    )
+
+    h1 = evaluate_h1(summary_80_20_df, records_80_20)
+    h2 = evaluate_h2(cohort_df, cohort_source=cohort_source)
+    h3 = evaluate_h3(summary_80_20_df)
+    h4 = evaluate_h4(
+        interleaving_report,
+        seed=effective_seed,
+        allow_simulated_smoke=allow_simulated_h4,
+    )
+    hypotheses = (h1, h2, h3, h4)
+
+    ui_audit = audit_pure_vod_ui(client_src_dir or (REPO_ROOT / "client" / "src"))
+    iso_audit = audit_synthetic_isolation(
+        recsys_pkg_dir or (REPO_ROOT / "recsys" / "recsys")
+    )
+    audits = (ui_audit, iso_audit)
+
+    chart_files = _collect_chart_files(out_dir)
+    persona_results = (
+        tuple(getattr(persona_report, "results", ()) or ())
+        if persona_report is not None
+        else ()
+    )
+
+    total_duration_ms = int(round((time.perf_counter() - run_start) * 1000))
+    draft_report = ReproduceAllReport(
+        seed=effective_seed,
+        git_commit=git_commit,
+        offline_csv=offline_csv,
+        started_at_utc=started_at_utc,
+        total_duration_ms=total_duration_ms,
+        steps=tuple(steps),
+        hypotheses=hypotheses,
+        audits=audits,
+        report_paths={},
+    )
+
+    md_text = render_hypothesis_summary_markdown(
+        draft_report,
+        offline_80_20_df=summary_80_20_df,
+        cohort_df=cohort_df,
+        offline_5fold_df=summary_5fold_df,
+        persona_results=persona_results,
+        chart_files=chart_files,
+    )
+
+    report_paths: dict[str, str] = {}
+    if isinstance(eval_80_20, Mapping):
+        for k, v in (eval_80_20.get("report_paths") or {}).items():
+            report_paths[f"offline_80_20_{k}"] = str(v)
+    if isinstance(eval_5fold, Mapping):
+        for k, v in (eval_5fold.get("report_paths") or {}).items():
+            report_paths[f"offline_5fold_{k}"] = str(v)
+    if persona_report is not None and getattr(persona_report, "report_path", None):
+        report_paths["persona_md"] = str(persona_report.report_path)
+    if interleaving_report is not None and interleaving_report.report_path is not None:
+        report_paths["interleaving_md"] = str(interleaving_report.report_path)
+    report_paths["hypothesis_summary_md"] = str(out_dir / "hypothesis_summary.md")
+    report_paths["reproduce_summary_json"] = str(out_dir / "reproduce_summary.json")
+
+    final_report = ReproduceAllReport(
+        seed=draft_report.seed,
+        git_commit=draft_report.git_commit,
+        offline_csv=draft_report.offline_csv,
+        started_at_utc=draft_report.started_at_utc,
+        total_duration_ms=draft_report.total_duration_ms,
+        steps=draft_report.steps,
+        hypotheses=draft_report.hypotheses,
+        audits=draft_report.audits,
+        report_paths=report_paths,
+    )
+    write_reproduce_artifacts(final_report, md_text, out_dir=out_dir)
+    return final_report
+
+
+def build_reproduce_parser() -> argparse.ArgumentParser:
+    """Create CLI argument parser for `python -m recsys.reproduce_all`."""
+    parser = argparse.ArgumentParser(
+        prog="python -m recsys.reproduce_all",
+        description="Run end-to-end Milestone 5 reproduction, H1-H4 checks, and governance audits.",
+    )
+    parser.add_argument("--seed", type=int, default=None, help="Random seed override.")
+    parser.add_argument("--database-url", default=None, help="PostgreSQL URL override.")
+    parser.add_argument(
+        "--offline-csv",
+        action="store_true",
+        help="Run using MovieLens CSV files without connecting to PostgreSQL.",
+    )
+    parser.add_argument("--csv-dir", type=Path, default=None, help="CSV dataset directory.")
+    parser.add_argument("--output-dir", type=Path, default=None, help="Reports output directory.")
+    parser.add_argument(
+        "--placement",
+        default="home_for_you",
+        help="Interleaving placement to analyze (default: home_for_you).",
+    )
+    parser.add_argument("--skip-train", action="store_true", help="Skip batch model training.")
+    parser.add_argument("--skip-parity", action="store_true", help="Skip Train/Serve parity check.")
+    parser.add_argument(
+        "--skip-invalidate",
+        action="store_true",
+        help="Skip Node.js cache invalidation webhook after DB train.",
+    )
+    parser.add_argument(
+        "--no-simulated-h4",
+        action="store_true",
+        help="Mark H4 as SKIP instead of running simulated smoke when Domain C has 0 real clicks.",
+    )
+    parser.add_argument(
+        "--strict-hypotheses",
+        action="store_true",
+        help="Exit with code 1 if any hypothesis H1-H4 is not PASS.",
+    )
+    parser.add_argument("--verbose", action="store_true", help="Enable debug logging.")
+    return parser
+
+
+def _format_console_summary(report: ReproduceAllReport) -> str:
+    hyp_rows = [
+        [h.code, h.status, h.evidence_source, h.summary]
+        for h in report.hypotheses
+    ]
+    audit_rows = [
+        [a.name, "PASS" if a.passed else "FAIL", a.checked_files, len(a.violations)]
+        for a in report.audits
+    ]
+    lines = [
+        f"Space-X VOD Milestone 5 Reproduction (seed={report.seed}, commit={report.git_commit or 'n/a'}, "
+        f"offline_csv={report.offline_csv}, elapsed={report.total_duration_ms}ms)",
+        "",
+        tabulate(hyp_rows, headers=["Hypothesis", "Status", "Evidence", "Summary"], tablefmt="github"),
+        "",
+        tabulate(audit_rows, headers=["Audit", "Status", "Files", "Violations"], tablefmt="github"),
+        "",
+        f"Markdown report: {report.report_paths.get('hypothesis_summary_md', '-')}",
+        f"JSON summary:    {report.report_paths.get('reproduce_summary_json', '-')}",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint for `python -m recsys.reproduce_all`."""
+    parser = build_reproduce_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    configure_cli_logging(verbose=bool(args.verbose))
+
+    report = run_reproduce_all(
+        seed=args.seed,
+        database_url=args.database_url,
+        offline_csv=bool(args.offline_csv),
+        csv_dir=args.csv_dir,
+        output_dir=args.output_dir,
+        placement=args.placement,
+        skip_train=bool(args.skip_train),
+        skip_parity=bool(args.skip_parity),
+        skip_invalidate=bool(args.skip_invalidate),
+        allow_simulated_h4=not bool(args.no_simulated_h4),
+    )
+    print(_format_console_summary(report))
+
+    if any(step.status == "FAIL" for step in report.steps):
+        return 1
+    if any(not audit.passed for audit in report.audits):
+        return 1
+    if args.strict_hypotheses and any(h.status != "PASS" for h in report.hypotheses):
+        return 1
+    return 0
+
+
 __all__ = [
     "AuditCheckResult",
     "EvidenceSource",
@@ -901,11 +1522,18 @@ __all__ = [
     "StepStatus",
     "audit_pure_vod_ui",
     "audit_synthetic_isolation",
+    "build_reproduce_parser",
     "evaluate_h1",
     "evaluate_h2",
     "evaluate_h3",
     "evaluate_h4",
+    "main",
     "render_hypothesis_summary_markdown",
+    "run_reproduce_all",
     "simulate_interleaving_smoke_sessions",
     "write_reproduce_artifacts",
 ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

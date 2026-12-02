@@ -386,3 +386,277 @@ def test_render_and_write_hypothesis_summary_markdown_includes_ci_pvalues_charts
     assert json_path.name == "reproduce_summary.json" and json_path.exists()
     parsed = json.loads(json_path.read_text(encoding="utf-8"))
     assert parsed["seed"] == 42 and parsed["git_commit"] == "deadbeef"
+
+
+def test_reproduce_all_offline_csv_orchestrates_all_steps_without_db_and_preserves_charts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import recsys.reproduce_all as rep
+
+    def _forbid_db(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("db_connection must not be called in --offline-csv mode")
+
+    monkeypatch.setattr(rep, "db_connection", _forbid_db)
+
+    from recsys.config import EvalConfig, FunkSvdConfig, RecSysConfig
+    from recsys.db.loader import DatasetBundle
+
+    movies_df = pd.DataFrame(
+        [
+            {
+                "id": i,
+                "title": f"Movie {i}",
+                "release_year": 2015 + (i % 6),
+                "runtime_minutes": 92 if i % 2 == 0 else 130,
+                "age_rating": "12",
+                "resolution": "8K" if i % 2 == 0 else "4K",
+                "genres": ["Sci-Fi", "Mystery"] if i % 2 == 0 else ["Drama", "Action"],
+                "tags": ["space"] if i % 2 == 0 else ["classic"],
+                "moods": ["mind-bending"] if i % 2 == 0 else ["dramatic"],
+                "synopsis": f"Film synopsis number {i}.",
+            }
+            for i in range(1, 13)
+        ]
+    )
+    base_ts = pd.Timestamp("2022-01-01", tz="UTC")
+    ratings = []
+    step = 0
+    for uid in range(1, 7):
+        for mid in range(1, 11):
+            ratings.append(
+                {
+                    "user_id": uid,
+                    "movie_id": mid,
+                    "rating": 4.5 if (uid + mid) % 2 == 0 else 2.5,
+                    "rated_at": base_ts + pd.Timedelta(days=step),
+                    "source": "movielens",
+                }
+            )
+            step += 1
+        for mid in (11, 12):
+            ratings.append(
+                {
+                    "user_id": uid,
+                    "movie_id": mid,
+                    "rating": 4.5,
+                    "rated_at": base_ts + pd.Timedelta(days=400 + uid * 2 + mid),
+                    "source": "movielens",
+                }
+            )
+
+    bundle = DatasetBundle(
+        movies_df=movies_df,
+        ratings_df=pd.DataFrame(ratings),
+        watch_history_df=pd.DataFrame(
+            columns=["user_id", "movie_id", "progress_percent", "completed", "updated_at"]
+        ),
+        watchlist_df=pd.DataFrame(columns=["user_id", "movie_id", "added_at"]),
+        users_df=pd.DataFrame(
+            [
+                {
+                    "id": u,
+                    "name": f"U{u}",
+                    "is_synthetic": False,
+                    "preferred_genres": [],
+                    "preferred_moods": [],
+                }
+                for u in range(1, 7)
+            ]
+        ),
+    )
+    monkeypatch.setattr(rep, "load_dataset_from_csv", lambda _dir: bundle)
+
+    seen_prefix_flags: list[tuple[str, bool]] = []
+    from recsys.evaluation.runner import run_offline_evaluation as real_offline_eval
+
+    def _wrapped_eval(
+        ds: DatasetBundle, protocol: str = "temporal_global_split", **kwargs: Any
+    ) -> dict[str, Any]:
+        seen_prefix_flags.append((protocol, bool(kwargs.get("prefix_charts", False))))
+        return real_offline_eval(ds, protocol=protocol, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rep, "run_offline_evaluation", _wrapped_eval)
+
+    from recsys.simulation.personas import PersonaAssertionResult, PersonaSuiteReport
+
+    monkeypatch.setattr(
+        rep,
+        "run_persona_suite",
+        lambda *args, **kwargs: PersonaSuiteReport(
+            run_id=None,
+            seed=42,
+            all_passed=True,
+            results=(
+                PersonaAssertionResult(
+                    "scifi_purist", 1, True, "warm", 10, (2, 4), 0.1, 4.2, {}, []
+                ),
+            ),
+            report_path=None,
+        ),
+    )
+
+    cfg = RecSysConfig(
+        funk_svd=FunkSvdConfig(k=4, epochs=4, patience=2),
+        evaluation=EvalConfig(
+            test_ratio=0.2, n_folds=2, min_train_ratings=3, k_values=(5, 10)
+        ),
+        reports_dir=tmp_path / "reports",
+    )
+    monkeypatch.setattr(rep, "load_config", lambda: cfg)
+
+    code = rep.main(
+        [
+            "--offline-csv",
+            "--seed",
+            "42",
+            "--output-dir",
+            str(tmp_path / "reports"),
+        ]
+    )
+    assert code == 0
+    assert seen_prefix_flags == [
+        ("temporal_global_split", False),
+        ("temporal_expanding_5fold", True),
+    ]
+    assert (tmp_path / "reports" / "hypothesis_summary.md").exists()
+    assert (tmp_path / "reports" / "reproduce_summary.json").exists()
+    assert (tmp_path / "reports" / "rmse_comparison.png").exists()
+    assert "H1" in capsys.readouterr().out
+
+
+def test_reproduce_all_returns_exit_1_when_audit_or_strict_hypothesis_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import recsys.reproduce_all as rep
+
+    dirty_client = tmp_path / "client_src"
+    dirty_client.mkdir()
+    (dirty_client / "Bad.tsx").write_text(
+        "export const x = 'Funk SVD';\n", encoding="utf-8"
+    )
+
+    clean_client = tmp_path / "clean_client"
+    clean_client.mkdir()
+    (clean_client / "Good.tsx").write_text(
+        "export const x = 'Recommended for you';\n", encoding="utf-8"
+    )
+
+    from recsys.simulation.personas import PersonaSuiteReport
+    from recsys.train import TrainRunReport
+
+    monkeypatch.setattr(rep, "load_dataset_from_csv", lambda _d: object())
+    monkeypatch.setattr(
+        rep,
+        "train_and_publish_models",
+        lambda *a, **k: TrainRunReport((), {}, 10, True, None),
+    )
+    empty_eval = {
+        "run_id": None,
+        "experiment_type": "offline_temporal",
+        "cohort_source": "natural_temporal",
+        "summary_df": pd.DataFrame(),
+        "cohort_summary_df": pd.DataFrame(),
+        "records": [],
+        "report_paths": {},
+    }
+    monkeypatch.setattr(rep, "run_offline_evaluation", lambda *a, **k: empty_eval)
+    monkeypatch.setattr(
+        rep,
+        "run_persona_suite",
+        lambda *a, **k: PersonaSuiteReport(None, 42, True, (), None),
+    )
+    monkeypatch.setattr(
+        rep,
+        "analyze_interleaving_sessions",
+        lambda *a, **k: InterleavingReport(
+            placement="home_for_you",
+            algo_a="a",
+            algo_b="b",
+            total_sessions=0,
+            decisive_sessions=0,
+            wins_a=0,
+            wins_b=0,
+            ties=0,
+            win_rate_a=0.5,
+            win_rate_a_ci95=(0.0, 1.0),
+            ctr_a=0.0,
+            ctr_b=0.0,
+            delta_ctr=0.0,
+            p_value=1.0,
+            paired_p_value=1.0,
+            total_clicks_a=0,
+            total_clicks_b=0,
+            total_impr_a=0,
+            total_impr_b=0,
+            run_id=None,
+            report_path=None,
+            is_simulated=False,
+        ),
+    )
+
+    dirty_report = rep.run_reproduce_all(
+        offline_csv=True,
+        seed=42,
+        output_dir=tmp_path / "reports_dirty",
+        client_src_dir=dirty_client,
+    )
+    assert any(a.name == "pure_vod_ui" and not a.passed for a in dirty_report.audits)
+
+    monkeypatch.setattr(rep, "run_reproduce_all", lambda **kwargs: dirty_report)
+    assert rep.main(["--offline-csv"]) == 1
+
+    # Restore real run_reproduce_all to test --no-simulated-h4 and --strict-hypotheses
+    monkeypatch.undo()
+    monkeypatch.setattr(rep, "load_dataset_from_csv", lambda _d: object())
+    monkeypatch.setattr(
+        rep,
+        "train_and_publish_models",
+        lambda *a, **k: TrainRunReport((), {}, 10, True, None),
+    )
+    monkeypatch.setattr(rep, "run_offline_evaluation", lambda *a, **k: empty_eval)
+    monkeypatch.setattr(
+        rep,
+        "run_persona_suite",
+        lambda *a, **k: PersonaSuiteReport(None, 42, True, (), None),
+    )
+    monkeypatch.setattr(
+        rep,
+        "analyze_interleaving_sessions",
+        lambda *a, **k: InterleavingReport(
+            placement="home_for_you",
+            algo_a="a",
+            algo_b="b",
+            total_sessions=0,
+            decisive_sessions=0,
+            wins_a=0,
+            wins_b=0,
+            ties=0,
+            win_rate_a=0.5,
+            win_rate_a_ci95=(0.0, 1.0),
+            ctr_a=0.0,
+            ctr_b=0.0,
+            delta_ctr=0.0,
+            p_value=1.0,
+            paired_p_value=1.0,
+            total_clicks_a=0,
+            total_clicks_b=0,
+            total_impr_a=0,
+            total_impr_b=0,
+            run_id=None,
+            report_path=None,
+            is_simulated=False,
+        ),
+    )
+
+    skip_report = rep.run_reproduce_all(
+        offline_csv=True,
+        seed=42,
+        output_dir=tmp_path / "reports_skip",
+        allow_simulated_h4=False,
+        client_src_dir=clean_client,
+    )
+    h4_skip = next(h for h in skip_report.hypotheses if h.code == "H4")
+    assert h4_skip.status == "SKIP"
+
+    monkeypatch.setattr(rep, "run_reproduce_all", lambda **kwargs: skip_report)
+    assert rep.main(["--offline-csv", "--strict-hypotheses"]) == 1
