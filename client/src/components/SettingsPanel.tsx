@@ -209,7 +209,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 pct: Math.round(feed.engineStats.weights.collaborative * 100),
               },
               {
-                label: 'BAYESIAN COMMUNITY POPULARITY',
+                label: 'COMMUNITY POPULARITY',
                 pct: Math.round(feed.engineStats.weights.popularityPrior * 100),
               },
             ].map((w) => (

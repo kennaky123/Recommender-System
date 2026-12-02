@@ -1,6 +1,7 @@
 import {
   IAuthUserRepository,
   IMediaCatalogRepository,
+  IOnboardingRepository,
   IRatingRepository,
   IStorageStatusProvider,
   IUserProfileRepository,
@@ -20,4 +21,5 @@ export interface IMediaRepository
     IWatchlistRepository,
     IWatchHistoryRepository,
     IUserProfileRepository,
-    IAuthUserRepository {}
+    IAuthUserRepository,
+    IOnboardingRepository {}

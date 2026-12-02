@@ -1,13 +1,16 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
+import { useMutation } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowRight, Compass, Sparkles } from 'lucide-react';
+import { critiqueRecommendations } from '@/api';
+import { CritiqueBar } from '@/components/CritiqueBar';
 import { ProviderLogo } from '@/components/ProviderLogo';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/context/AuthContext';
 import { useVodShell } from '@/context/VodShellContext';
 import { useFullCatalogQuery } from '@/hooks/useVodQueries';
-import { MoodTag } from '@/types';
+import { CritiqueRequest, MoodTag } from '@/types';
 
 const GENRE_TILES = [
   { genre: 'SCI-FI', subtitle: 'Orbital & Deep Space' },
@@ -31,7 +34,52 @@ const MOOD_PRESETS: Array<{ mood: MoodTag; label: string }> = [
 
 export const DiscoverPage: React.FC = () => {
   const { activeUserId } = useAuth();
-  const { navigateToMovie } = useVodShell();
+  const { navigateToMovie, selectedDevice } = useVodShell();
+  const [activeCritique, setActiveCritique] = useState<CritiqueRequest>({});
+
+  const hasActiveCritique = useMemo(
+    () =>
+      Boolean(
+        activeCritique.maxRuntimeMinutes !== undefined ||
+          activeCritique.minYear !== undefined ||
+          activeCritique.preferHiddenGem ||
+          activeCritique.genre ||
+          (activeCritique.mood && activeCritique.mood !== 'all')
+      ),
+    [activeCritique]
+  );
+
+  const critiqueMutation = useMutation({
+    mutationFn: (payload: CritiqueRequest) => critiqueRecommendations(payload),
+  });
+
+  const handleApplyCritique = (next: CritiqueRequest) => {
+    setActiveCritique(next);
+    const hasFilter = Boolean(
+      next.maxRuntimeMinutes !== undefined ||
+        next.minYear !== undefined ||
+        next.preferHiddenGem ||
+        next.genre ||
+        (next.mood && next.mood !== 'all')
+    );
+    if (!hasFilter) {
+      critiqueMutation.reset();
+      return;
+    }
+    critiqueMutation.mutate({
+      ...next,
+      userId: activeUserId,
+      clientHour: new Date().getHours(),
+      device: selectedDevice,
+      limit: 12,
+    });
+  };
+
+  const handleResetCritique = () => {
+    setActiveCritique({});
+    critiqueMutation.reset();
+  };
+
   const { data, isPending } = useFullCatalogQuery({
     userId: activeUserId,
     category: 'all',
@@ -43,6 +91,7 @@ export const DiscoverPage: React.FC = () => {
   });
 
   const topItems = (data?.items ?? []).slice(0, 12);
+  const critiqueItems = critiqueMutation.data?.items ?? [];
 
   return (
     <div className="relative z-10 pl-20 lg:pl-24 pr-8 py-8 space-y-10 min-h-[calc(100dvh-66px)]">
@@ -53,7 +102,7 @@ export const DiscoverPage: React.FC = () => {
             DISCOVER BY GENRE & MOOD
           </h1>
           <p className="text-[11px] uppercase tracking-[0.1em] text-[#87899D] mt-1">
-            NAVIGATE GENRE CLUSTERS, MOOD TELEMETRY, AND TOP COMMUNITY PICKS
+            NAVIGATE GENRE CLUSTERS, QUICK PREFERENCES, AND TOP COMMUNITY PICKS
           </p>
         </div>
 
@@ -66,6 +115,89 @@ export const DiscoverPage: React.FC = () => {
           <ArrowRight size={13} />
         </Link>
       </div>
+
+      <CritiqueBar
+        activeCritique={activeCritique}
+        relaxedConstraints={critiqueMutation.data?.relaxedConstraints ?? []}
+        isLoading={critiqueMutation.isPending}
+        onApply={handleApplyCritique}
+        onReset={handleResetCritique}
+      />
+
+      {hasActiveCritique && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[13px] font-bold uppercase tracking-[0.08em] text-[#F0EA75]">
+              GỢI Ý TINH CHỈNH CHO BẠN ({critiqueItems.length})
+            </h2>
+            {critiqueMutation.data && (
+              <span className="text-[11px] text-[#87899D]">
+                Khớp trực tiếp: {critiqueMutation.data.totalMatchedBeforeRelax}{' '}
+                phim
+              </span>
+            )}
+          </div>
+
+          {critiqueMutation.isPending && critiqueItems.length === 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <Skeleton key={i} className="aspect-video" />
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {critiqueItems.map((movie) => (
+                <button
+                  key={movie.id}
+                  type="button"
+                  onClick={() => navigateToMovie(movie)}
+                  className="group relative aspect-video rounded-[6px] overflow-hidden bg-[#131A35] text-left border border-[#373B47]/60 hover:border-[#F0EA75] transition-all cursor-pointer"
+                >
+                  <img
+                    src={movie.backdropUrl}
+                    alt={movie.title}
+                    loading="lazy"
+                    onError={(e) => {
+                      e.currentTarget.src = '/backdrops/interstellar.jpg';
+                    }}
+                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                  />
+                  <div
+                    className="absolute inset-0"
+                    style={{
+                      background:
+                        'linear-gradient(180deg, rgba(10,14,28,0.45) 0%, rgba(10,14,28,0.08) 38%, rgba(8,12,24,0.94) 100%)',
+                    }}
+                  />
+                  <div className="absolute top-2.5 left-3">
+                    <ProviderLogo provider={movie.provider} size="sm" />
+                  </div>
+                  <Badge
+                    variant="gold"
+                    className="absolute top-2.5 right-3 px-1.5 text-[9px]"
+                  >
+                    {movie.matchScore}% MATCH
+                  </Badge>
+                  <div className="absolute bottom-2.5 left-3 right-3 space-y-0.5">
+                    <div className="text-[13px] font-bold uppercase text-white line-clamp-1">
+                      {movie.title}
+                    </div>
+                    <div className="text-[10px] text-[#B8C0D4]">
+                      {movie.year} • {movie.runtimeMinutes}m •{' '}
+                      {movie.genres.slice(0, 2).join(' / ')}
+                    </div>
+                    {movie.matchReason && (
+                      <div className="text-[10px] text-[#F0EA75] line-clamp-1">
+                        {movie.matchReason}
+                      </div>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Genre Hub Grid */}
       <section className="space-y-4">

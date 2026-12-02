@@ -2,13 +2,20 @@ import { MediaEntity } from '../../domain/MediaEntity';
 import {
   AuthResponseDTO,
   CatalogSort,
+  CritiqueRequestInput,
+  CritiqueResponseDTO,
   MoodTag,
   MovieDTO,
   NavCategory,
+  OnboardingCandidateDTO,
+  OnboardingCompleteInput,
   PaginatedCatalogResult,
+  PlaybackDevice,
   PublicUserDTO,
+  RecommendationContextInput,
   RecommendationFeedDTO,
   RecommendedMovieDTO,
+  UserProfile,
   UserRole,
   WatchProgressRecord,
 } from '../../domain/types';
@@ -57,13 +64,17 @@ export interface IRecommendationService {
   generateFeed(
     userId: number,
     mood?: MoodTag,
-    category?: NavCategory
+    category?: NavCategory,
+    contextInput?: RecommendationContextInput
   ): Promise<RecommendationFeedDTO>;
   getSimilarMedia(
     movieId: number,
     userId?: number,
     limit?: number
   ): Promise<RecommendedMovieDTO[]>;
+  critiqueRecommendations(
+    input: CritiqueRequestInput
+  ): Promise<CritiqueResponseDTO>;
 }
 
 export interface ICatalogService {
@@ -101,7 +112,8 @@ export interface IUserActivityService {
   rateMedia(
     userId: number,
     movieId: number,
-    rating: number
+    rating: number,
+    attribution?: { sessionId?: string; impressionId?: number }
   ): Promise<{
     ok: true;
     movieId: number;
@@ -114,7 +126,13 @@ export interface IUserActivityService {
     progressSeconds: number,
     durationSeconds: number,
     season?: number,
-    episode?: number
+    episode?: number,
+    context?: {
+      device?: PlaybackDevice;
+      clientHour?: number;
+      sessionId?: string;
+      impressionId?: number;
+    }
   ): Promise<{ record: WatchProgressRecord; feed: RecommendationFeedDTO }>;
 }
 
@@ -143,4 +161,20 @@ export interface IAuthService {
   }): Promise<AuthResponseDTO>;
   login(input: { email: string; password: string }): Promise<AuthResponseDTO>;
   getCurrentUser(token: string): Promise<PublicUserDTO>;
+}
+
+export interface IOnboardingService {
+  getCandidates(): Promise<{
+    candidates: OnboardingCandidateDTO[];
+    availableGenres: string[];
+    availableMoods: MoodTag[];
+  }>;
+  completeOnboarding(
+    userId: number,
+    input: OnboardingCompleteInput
+  ): Promise<{
+    ok: true;
+    profile: UserProfile;
+    feed: RecommendationFeedDTO;
+  }>;
 }

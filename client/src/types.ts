@@ -33,6 +33,10 @@ export interface AuthUser {
   name: string;
   email: string;
   avatarUrl: string;
+  role?: 'user' | 'researcher' | 'admin';
+  onboardingCompleted?: boolean;
+  preferredGenres?: string[];
+  preferredMoods?: MoodTag[];
 }
 
 export interface AuthResponse {
@@ -79,6 +83,9 @@ export interface RecommendedMovie {
   lastEpisode?: number;
   communityRating: number;
   ratingCount: number;
+  sessionId?: string;
+  impressionId?: number;
+  explanationCode?: string;
 }
 
 export interface RecommendationFeed {
@@ -91,6 +98,8 @@ export interface RecommendationFeed {
   } | null;
   continueWatching: RecommendedMovie[];
   myList: RecommendedMovie[];
+  hiddenGems?: RecommendedMovie[];
+  onboardingRequired?: boolean;
   storageMode: 'postgres' | 'memory-fallback';
   tmdbEnabled: boolean;
   engineStats: {
@@ -103,6 +112,69 @@ export interface RecommendationFeed {
       popularityPrior: number;
     };
   };
+}
+
+export interface CritiqueRequest {
+  userId?: number;
+  baseMovieId?: number;
+  genre?: string;
+  mood?: MoodTag;
+  maxRuntimeMinutes?: number;
+  minYear?: number;
+  preferHiddenGem?: boolean;
+  limit?: number;
+  clientHour?: number;
+  device?: PlaybackDevice;
+}
+
+export interface CritiqueResponse {
+  sessionId: string;
+  items: RecommendedMovie[];
+  relaxedConstraints: string[];
+  totalMatchedBeforeRelax: number;
+}
+
+export type OnboardingCandidate = Pick<
+  RecommendedMovie,
+  | 'id'
+  | 'tmdbId'
+  | 'mediaType'
+  | 'title'
+  | 'year'
+  | 'runtimeMinutes'
+  | 'genres'
+  | 'moods'
+  | 'backdropUrl'
+  | 'synopsis'
+  | 'communityRating'
+  | 'ratingCount'
+>;
+
+export interface OnboardingCandidatesResponse {
+  candidates: OnboardingCandidate[];
+  availableGenres: string[];
+  availableMoods: MoodTag[];
+}
+
+export type TelemetryEventType =
+  | 'click'
+  | 'hover_focus'
+  | 'play_start'
+  | 'play_25'
+  | 'play_50'
+  | 'play_complete'
+  | 'watchlist_add'
+  | 'watchlist_remove'
+  | 'rate'
+  | 'critique_apply';
+
+export interface TelemetryEventPayload {
+  movieId: number;
+  sessionId?: string;
+  impressionId?: number;
+  eventType: TelemetryEventType;
+  eventValue?: number;
+  contextPayload?: Record<string, unknown>;
 }
 
 export interface PaginatedCatalogResponse {

@@ -2,10 +2,16 @@ import { MediaEntity } from '../../domain/MediaEntity';
 import {
   AuthUserRecord,
   MovieDTO,
+  OnboardingCompleteInput,
   PaginatedCatalogResult,
+  PersistedSessionResult,
   RatingRecord,
+  RatingSource,
+  RecommendationSessionInput,
   SearchPaginatedParams,
+  TelemetryEventInput,
   UserProfile,
+  WatchProgressContext,
   WatchProgressRecord,
 } from '../../domain/types';
 
@@ -41,7 +47,12 @@ export interface IMediaCatalogRepository {
 export interface IRatingRepository {
   getAllRatings(): Promise<RatingRecord[]>;
   getUserRatings(userId: number): Promise<RatingRecord[]>;
-  upsertRating(userId: number, movieId: number, rating: number): Promise<void>;
+  upsertRating(
+    userId: number,
+    movieId: number,
+    rating: number,
+    source?: RatingSource
+  ): Promise<void>;
 }
 
 export interface IWatchlistRepository {
@@ -57,8 +68,26 @@ export interface IWatchHistoryRepository {
     progressSeconds: number,
     durationSeconds: number,
     season?: number,
-    episode?: number
+    episode?: number,
+    context?: WatchProgressContext
   ): Promise<WatchProgressRecord>;
+}
+
+export interface IOnboardingRepository {
+  completeOnboarding(
+    userId: number,
+    input: OnboardingCompleteInput
+  ): Promise<UserProfile>;
+}
+
+export interface ITelemetryRepository {
+  recordSessionWithImpressions(
+    input: RecommendationSessionInput
+  ): Promise<PersistedSessionResult>;
+  logEvents(
+    userId: number | null,
+    events: TelemetryEventInput[]
+  ): Promise<number>;
 }
 
 export interface IUserProfileRepository {

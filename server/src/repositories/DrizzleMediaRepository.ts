@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ne, SQL, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, SQL, sql } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   drizzleSchema,
@@ -19,11 +19,14 @@ import {
   MovieDTO,
   normalizeMoodTags,
   normalizeUserRole,
+  OnboardingCompleteInput,
   PaginatedCatalogResult,
   RatingRecord,
+  RatingSource,
   RecommendedMovieDTO,
   SearchPaginatedParams,
   UserProfile,
+  WatchProgressContext,
   WatchProgressRecord,
 } from '../domain/types';
 import { RatingValue, WatchProgressValue } from '../domain/ValueObjects';
@@ -336,7 +339,8 @@ export class DrizzleMediaRepository implements IMediaRepository {
   public async upsertRating(
     userId: number,
     movieId: number,
-    rating: number
+    rating: number,
+    source: RatingSource = 'explicit_ui'
   ): Promise<void> {
     const normalized = RatingValue.create(rating);
     const now = new Date();
@@ -347,14 +351,14 @@ export class DrizzleMediaRepository implements IMediaRepository {
         movieId,
         rating: String(normalized.value),
         ratedAt: now,
-        source: 'explicit_ui',
+        source,
       })
       .onConflictDoUpdate({
         target: [ratings.userId, ratings.movieId],
         set: {
           rating: String(normalized.value),
           ratedAt: now,
-          source: 'explicit_ui',
+          source,
         },
       });
   }
@@ -426,10 +430,40 @@ export class DrizzleMediaRepository implements IMediaRepository {
     progressSeconds: number,
     durationSeconds: number,
     season = 1,
-    episode = 1
+    episode = 1,
+    context?: WatchProgressContext
   ): Promise<WatchProgressRecord> {
     const progress = WatchProgressValue.create(progressSeconds, durationSeconds);
+    const completed = progress.progressPercent >= 90;
     const now = new Date();
+    const updateSet: {
+      progressSeconds: number;
+      durationSeconds: number;
+      progressPercent: string;
+      lastSeason: number;
+      lastEpisode: number;
+      updatedAt: Date;
+      watchCount: ReturnType<typeof sql>;
+      completed: ReturnType<typeof sql>;
+      lastDevice?: string | null;
+      lastTimeBucket?: string | null;
+    } = {
+      progressSeconds: progress.progressSeconds,
+      durationSeconds: progress.durationSeconds,
+      progressPercent: String(progress.progressPercent),
+      lastSeason: season,
+      lastEpisode: episode,
+      updatedAt: now,
+      watchCount: sql`${watchHistory.watchCount} + 1`,
+      completed: sql`${watchHistory.completed} OR ${completed}`,
+    };
+    if (context?.device !== undefined) {
+      updateSet.lastDevice = context.device;
+    }
+    if (context?.timeBucket !== undefined) {
+      updateSet.lastTimeBucket = context.timeBucket;
+    }
+
     const inserted = await this.db
       .insert(watchHistory)
       .values({
@@ -441,17 +475,14 @@ export class DrizzleMediaRepository implements IMediaRepository {
         lastSeason: season,
         lastEpisode: episode,
         updatedAt: now,
+        watchCount: 1,
+        completed,
+        lastDevice: context?.device ?? null,
+        lastTimeBucket: context?.timeBucket ?? null,
       })
       .onConflictDoUpdate({
         target: [watchHistory.userId, watchHistory.movieId],
-        set: {
-          progressSeconds: progress.progressSeconds,
-          durationSeconds: progress.durationSeconds,
-          progressPercent: String(progress.progressPercent),
-          lastSeason: season,
-          lastEpisode: episode,
-          updatedAt: now,
-        },
+        set: updateSet,
       })
       .returning();
 
@@ -467,6 +498,95 @@ export class DrizzleMediaRepository implements IMediaRepository {
       completed: Boolean(r.completed),
       updatedAt: (r.updatedAt ?? now).toISOString(),
     };
+  }
+
+  public async completeOnboarding(
+    userId: number,
+    input: OnboardingCompleteInput
+  ): Promise<UserProfile> {
+    const updatedUser = await this.db.transaction(async (tx) => {
+      const userUpdate = input.skipped
+        ? { onboardingCompleted: true }
+        : {
+            onboardingCompleted: true,
+            preferredGenres: input.preferredGenres,
+            preferredMoods: input.preferredMoods.filter((m) => m !== 'all'),
+          };
+
+      const rows = await tx
+        .update(users)
+        .set(userUpdate)
+        .where(eq(users.id, userId))
+        .returning({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          avatarUrl: users.avatarUrl,
+          role: users.role,
+          onboardingCompleted: users.onboardingCompleted,
+          preferredGenres: users.preferredGenres,
+          preferredMoods: users.preferredMoods,
+        });
+
+      if (rows.length === 0) {
+        throw Object.assign(
+          new Error(`User ${userId} does not exist — please sign in again`),
+          { statusCode: 401 }
+        );
+      }
+
+      if (!input.skipped && input.ratings.length > 0) {
+        const candidateIds = Array.from(
+          new Set(input.ratings.map((r) => r.movieId).filter((id) => id > 0))
+        );
+        if (candidateIds.length > 0) {
+          const validMovieRows = await tx
+            .select({ id: movies.id })
+            .from(movies)
+            .where(inArray(movies.id, candidateIds));
+          const validIds = new Set(validMovieRows.map((m) => m.id));
+          const now = new Date();
+          for (const item of input.ratings) {
+            if (!validIds.has(item.movieId)) continue;
+            const normalized = RatingValue.create(item.rating);
+            await tx
+              .insert(ratings)
+              .values({
+                userId,
+                movieId: item.movieId,
+                rating: String(normalized.value),
+                ratedAt: now,
+                source: 'onboarding',
+              })
+              .onConflictDoUpdate({
+                target: [ratings.userId, ratings.movieId],
+                set: {
+                  rating: String(normalized.value),
+                  ratedAt: now,
+                  source: 'onboarding',
+                },
+              });
+          }
+        }
+      }
+
+      return rows[0];
+    });
+
+    if (updatedUser) {
+      return {
+        id: updatedUser.id,
+        name: updatedUser.name,
+        email: updatedUser.email ?? null,
+        avatarUrl: updatedUser.avatarUrl || '/backdrops/claude-patterson.jpg',
+        role: normalizeUserRole(updatedUser.role),
+        onboardingCompleted: Boolean(updatedUser.onboardingCompleted),
+        preferredGenres: [...(updatedUser.preferredGenres ?? [])],
+        preferredMoods: normalizeMoodTags(updatedUser.preferredMoods),
+      };
+    }
+
+    return this.getUserProfile(userId);
   }
 
   public async getUserProfile(userId: number): Promise<UserProfile> {

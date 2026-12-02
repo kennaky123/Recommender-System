@@ -11,11 +11,14 @@ import {
   AuthUserRecord,
   CatalogSort,
   MovieDTO,
+  OnboardingCompleteInput,
   PaginatedCatalogResult,
   RatingRecord,
+  RatingSource,
   RecommendedMovieDTO,
   SearchPaginatedParams,
   UserProfile,
+  WatchProgressContext,
   WatchProgressRecord,
 } from '../domain/types';
 import { RatingValue, WatchProgressValue } from '../domain/ValueObjects';
@@ -201,7 +204,8 @@ export class InMemoryMediaRepository implements IMediaRepository {
   public async upsertRating(
     userId: number,
     movieId: number,
-    rating: number
+    rating: number,
+    _source: RatingSource = 'explicit_ui'
   ): Promise<void> {
     const normalized = RatingValue.create(rating);
     const now = new Date().toISOString();
@@ -243,9 +247,13 @@ export class InMemoryMediaRepository implements IMediaRepository {
     progressSeconds: number,
     durationSeconds: number,
     season = 1,
-    episode = 1
+    episode = 1,
+    _context?: WatchProgressContext
   ): Promise<WatchProgressRecord> {
     const progress = WatchProgressValue.create(progressSeconds, durationSeconds);
+    const list = this.watchHistory.get(userId) ?? [];
+    const idx = list.findIndex((h) => h.movieId === movieId);
+    const prev = idx >= 0 ? list[idx] : undefined;
     const record: WatchProgressRecord = {
       userId,
       movieId,
@@ -254,10 +262,9 @@ export class InMemoryMediaRepository implements IMediaRepository {
       progressPercent: progress.progressPercent,
       lastSeason: season,
       lastEpisode: episode,
+      completed: progress.progressPercent >= 90 || Boolean(prev?.completed),
       updatedAt: new Date().toISOString(),
     };
-    const list = this.watchHistory.get(userId) ?? [];
-    const idx = list.findIndex((h) => h.movieId === movieId);
     if (idx >= 0) {
       list[idx] = record;
     } else {
@@ -265,6 +272,50 @@ export class InMemoryMediaRepository implements IMediaRepository {
     }
     this.watchHistory.set(userId, list);
     return record;
+  }
+
+  public async completeOnboarding(
+    userId: number,
+    input: OnboardingCompleteInput
+  ): Promise<UserProfile> {
+    let target = this.authUsers.find((u) => u.id === userId);
+    if (!target) {
+      target = {
+        id: userId,
+        name: `Crew #${userId}`,
+        email: `crew${userId}@spacex.vod`,
+        passwordHash: '',
+        avatarUrl: '/backdrops/claude-patterson.jpg',
+        role: 'user',
+        onboardingCompleted: false,
+        preferredGenres: [],
+        preferredMoods: [],
+      };
+      this.authUsers.push(target);
+    }
+
+    target.onboardingCompleted = true;
+    if (!input.skipped) {
+      target.preferredGenres = [...input.preferredGenres];
+      target.preferredMoods = input.preferredMoods.filter((m) => m !== 'all');
+      const existingMovieIds = new Set(this.mediaList.map((m) => m.id));
+      for (const item of input.ratings) {
+        if (existingMovieIds.has(item.movieId)) {
+          await this.upsertRating(userId, item.movieId, item.rating, 'onboarding');
+        }
+      }
+    }
+
+    return {
+      id: target.id,
+      name: target.name,
+      email: target.email,
+      avatarUrl: target.avatarUrl,
+      role: target.role,
+      onboardingCompleted: target.onboardingCompleted,
+      preferredGenres: [...target.preferredGenres],
+      preferredMoods: [...target.preferredMoods],
+    };
   }
 
   private cloneAuthUser(u: AuthUserRecord): AuthUserRecord {
