@@ -1,5 +1,11 @@
 """Offline evaluation package: temporal splits, 12 metrics, and statistical significance."""
 
+from recsys.evaluation.interleaving_analyzer import (
+    INTERLEAVING_SESSIONS_SQL,
+    InterleavingReport,
+    analyze_interleaving_sessions,
+    compute_interleaving_stats,
+)
 from recsys.evaluation.metrics import (
     AccuracySummary,
     EvaluationResult,
@@ -38,16 +44,20 @@ __all__ = [
     "AccuracySummary",
     "DEFAULT_EVAL_ALGORITHMS",
     "EvaluationResult",
+    "INTERLEAVING_SESSIONS_SQL",
+    "InterleavingReport",
     "MeanCI95",
     "MetricRecord",
     "PairedTestResult",
     "RankingAndBeyondSummary",
     "SplitResult",
+    "analyze_interleaving_sessions",
     "build_cold_start_prefix_split",
     "build_popularity_rankings",
     "build_split_config_payload",
     "compute_accuracy_metrics",
     "compute_beyond_accuracy_metrics",
+    "compute_interleaving_stats",
     "compute_mean_and_ci95",
     "compute_ranking_metrics_for_user",
     "evaluate_predictions",

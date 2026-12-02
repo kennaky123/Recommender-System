@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib
 import math
 import sys
 from collections.abc import Sequence
@@ -122,6 +121,11 @@ def build_eval_parser() -> argparse.ArgumentParser:
         help="Prefix output PNG chart filenames with the run name.",
     )
     parser.add_argument(
+        "--placement",
+        default="home_for_you",
+        help="Recommendation placement to analyze in --mode interleaving (default: home_for_you).",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Enable verbose debug logging.",
@@ -167,50 +171,126 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     configure_cli_logging(verbose=bool(args.verbose))
 
+    cfg = load_config()
+    effective_seed = cfg.seed if args.seed is None else int(args.seed)
+    output_dir = args.output_dir if args.output_dir is not None else cfg.reports_dir
+
     if args.mode == "persona":
         try:
-            persona_mod = importlib.import_module("recsys.simulation.personas")
+            from recsys.simulation.personas import run_persona_suite
         except (ModuleNotFoundError, ImportError) as exc:
             print(
                 f"Persona simulation mode (--mode persona) is not installed yet (pending Task 15): {exc}",
                 file=sys.stderr,
             )
             return 2
-        runner_fn: Any = getattr(persona_mod, "run_persona_cli", None) or getattr(
-            persona_mod, "main", None
-        )
-        if callable(runner_fn):
-            return int(runner_fn([]))
+
+        if args.offline_csv:
+            csv_dir = args.csv_dir if args.csv_dir is not None else cfg.default_csv_dir
+            bundle = load_dataset_from_csv(csv_dir)
+            report = run_persona_suite(
+                None,
+                dataset=bundle,
+                cfg=cfg,
+                seed=effective_seed,
+                output_dir=output_dir,
+            )
+        else:
+            db_url = args.database_url or cfg.database_url
+            if args.no_db:
+                with db_connection(db_url) as read_conn:
+                    bundle = load_dataset_from_db(read_conn, exclude_synthetic=True)
+                report = run_persona_suite(
+                    None,
+                    dataset=bundle,
+                    cfg=cfg,
+                    seed=effective_seed,
+                    output_dir=output_dir,
+                )
+            else:
+                with db_connection(db_url) as write_conn:
+                    report = run_persona_suite(
+                        write_conn,
+                        dataset=None,
+                        cfg=cfg,
+                        seed=effective_seed,
+                        output_dir=output_dir,
+                    )
+
+        rows = [
+            {
+                "persona_key": r.persona_key,
+                "user_id": r.user_id,
+                "tier": r.tier,
+                "top_k": r.top_k,
+                "user_bias": f"{r.user_bias:.4f}",
+                "mean_score": f"{r.mean_predicted_score:.4f}",
+                "status": "PASS" if r.passed else "FAIL",
+                "metrics": ", ".join(f"{k}={v}" for k, v in r.metrics.items()),
+            }
+            for r in report.results
+        ]
         print(
-            "Persona simulation module is missing an entrypoint (pending Task 15).",
-            file=sys.stderr,
+            f"Persona Simulation Complete: seed={report.seed} "
+            f"run_id={report.run_id or 'in-memory'} all_passed={report.all_passed}"
         )
-        return 2
+        print(tabulate(rows, headers="keys", tablefmt="github"))
+        if report.report_path is not None:
+            print(f"Report written: {report.report_path}")
+        return 0 if report.all_passed else 1
 
     if args.mode == "interleaving":
         try:
-            interleave_mod = importlib.import_module("recsys.evaluation.interleaving_analyzer")
+            from recsys.evaluation.interleaving_analyzer import (
+                analyze_interleaving_sessions,
+            )
         except (ModuleNotFoundError, ImportError) as exc:
             print(
                 f"Interleaving analysis mode (--mode interleaving) is not installed yet (pending Task 15): {exc}",
                 file=sys.stderr,
             )
             return 2
-        runner_fn = getattr(interleave_mod, "run_interleaving_cli", None) or getattr(
-            interleave_mod, "main", None
-        )
-        if callable(runner_fn):
-            return int(runner_fn([]))
-        print(
-            "Interleaving analyzer module is missing an entrypoint (pending Task 15).",
-            file=sys.stderr,
-        )
-        return 2
 
-    cfg = load_config()
+        if args.no_db or args.offline_csv:
+            report = analyze_interleaving_sessions(
+                None,
+                placement=args.placement,
+                output_dir=output_dir,
+                persist=False,
+            )
+        else:
+            db_url = args.database_url or cfg.database_url
+            with db_connection(db_url) as conn:
+                report = analyze_interleaving_sessions(
+                    conn,
+                    placement=args.placement,
+                    output_dir=output_dir,
+                    persist=True,
+                )
+
+        summary_row = {
+            "placement": report.placement,
+            "algo_a": report.algo_a or "-",
+            "algo_b": report.algo_b or "-",
+            "sessions": report.total_sessions,
+            "decisive": report.decisive_sessions,
+            "wins_a": report.wins_a,
+            "wins_b": report.wins_b,
+            "ties": report.ties,
+            "win_rate_a": f"{report.win_rate_a:.4f}",
+            "delta_ctr": f"{report.delta_ctr:.4f}",
+            "p_value": f"{report.p_value:.4f}",
+        }
+        print(
+            f"Interleaving Analysis Complete: placement={report.placement} "
+            f"run_id={report.run_id or 'no-db'}"
+        )
+        print(tabulate([summary_row], headers="keys", tablefmt="github"))
+        if report.report_path is not None:
+            print(f"Report written: {report.report_path}")
+        return 0
+
     selected_algorithms = parse_algorithms_arg(args.algorithms)
-    effective_seed = cfg.seed if args.seed is None else int(args.seed)
-    output_dir = args.output_dir if args.output_dir is not None else cfg.reports_dir
 
     if args.offline_csv:
         csv_dir = args.csv_dir if args.csv_dir is not None else cfg.default_csv_dir

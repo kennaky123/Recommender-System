@@ -243,3 +243,151 @@ def test_sync_synthetic_personas_to_db_marks_is_synthetic_and_persona_sim() -> N
     clean_u, clean_r = filter_real_records(users_df, ratings_df)
     assert list(clean_u["id"]) == [1]
     assert len(clean_r) == 1
+
+import math
+import pytest
+from recsys import eval as eval_cli
+from recsys.evaluation.interleaving_analyzer import (
+    INTERLEAVING_SESSIONS_SQL,
+    analyze_interleaving_sessions,
+    compute_interleaving_stats,
+)
+
+
+def test_interleaving_stats_computes_win_rate_and_binomial_pvalue() -> None:
+    sessions = [
+        {"clicks_a": 2, "clicks_b": 0, "impr_a": 4, "impr_b": 4} for _ in range(12)
+    ] + [
+        {"clicks_a": 0, "clicks_b": 1, "impr_a": 4, "impr_b": 4} for _ in range(2)
+    ]
+    res = compute_interleaving_stats(sessions)
+    assert res["wins_a"] == 12 and res["wins_b"] == 2 and res["ties"] == 0
+    assert math.isclose(res["win_rate_a"], 12 / 14, rel_tol=1e-6)
+    assert res["p_value"] < 0.02
+    assert res["ctr_a"] > res["ctr_b"]
+    assert res["delta_ctr"] > 0.0
+    assert 0.0 <= res["win_rate_a_ci95"][0] <= res["win_rate_a"] <= res["win_rate_a_ci95"][1] <= 1.0
+
+
+def test_interleaving_stats_handles_zero_sessions_and_all_ties_without_nan() -> None:
+    empty = compute_interleaving_stats([])
+    assert empty["total_sessions"] == 0
+    assert empty["win_rate_a"] == 0.5
+    assert empty["p_value"] == 1.0
+    assert empty["ctr_a"] == 0.0 and empty["ctr_b"] == 0.0
+
+    ties = compute_interleaving_stats([
+        {"clicks_a": 1, "clicks_b": 1, "impr_a": 4, "impr_b": 4},
+        {"clicks_a": 0, "clicks_b": 0, "impr_a": 4, "impr_b": 4},
+    ])
+    assert ties["wins_a"] == 0 and ties["wins_b"] == 0 and ties["ties"] == 2
+    assert ties["win_rate_a"] == 0.5
+    assert ties["p_value"] == 1.0
+    assert "is_synthetic = FALSE" in INTERLEAVING_SESSIONS_SQL
+    assert "COUNT(DISTINCT" in INTERLEAVING_SESSIONS_SQL
+
+
+def test_analyze_interleaving_sessions_reads_db_and_persists_domain_d(tmp_path: Path) -> None:
+    class FakeCursor:
+        def __init__(self) -> None:
+            self.queries: list[tuple[str, Any]] = []
+            self.executemany_calls: list[Any] = []
+            self._last_sql = ""
+
+        def execute(self, sql: str, params: Any = None) -> None:
+            norm = " ".join(sql.split())
+            self._last_sql = norm
+            self.queries.append((norm, params))
+
+        def executemany(self, sql: str, seq: Any) -> None:
+            self.executemany_calls.append((" ".join(sql.split()), list(seq)))
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            if "FROM recommendation_sessions" in self._last_sql:
+                return [
+                    ("sess-1", "switching_hybrid_mmr", "funk_svd", 4, 4, 2, 0),
+                    ("sess-2", "switching_hybrid_mmr", "funk_svd", 4, 4, 1, 0),
+                    ("sess-3", "switching_hybrid_mmr", "funk_svd", 4, 4, 0, 1),
+                ]
+            return []
+
+        def fetchone(self) -> tuple[str]:
+            return ("22222222-2222-4222-8222-222222222222",)
+
+        def __enter__(self) -> FakeCursor:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+    class FakeConn:
+        def __init__(self) -> None:
+            self.cur = FakeCursor()
+            self.commits = 0
+
+        def cursor(self) -> FakeCursor:
+            return self.cur
+
+        def commit(self) -> None:
+            self.commits += 1
+
+        def rollback(self) -> None:
+            pass
+
+    conn = FakeConn()
+    report = analyze_interleaving_sessions(conn, placement="home_for_you", output_dir=tmp_path)
+    assert report.wins_a == 2 and report.wins_b == 1 and report.ties == 0
+    assert report.algo_a == "switching_hybrid_mmr" and report.algo_b == "funk_svd"
+    assert report.run_id == "22222222-2222-4222-8222-222222222222"
+    assert report.report_path is not None and report.report_path.exists()
+    assert any("online_interleaving_eval" in str(p) for _, p in conn.cur.queries)
+
+
+def test_eval_cli_wires_persona_and_interleaving_without_db_when_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _forbid_db(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("db_connection must not be called in offline/no-db mode")
+
+    monkeypatch.setattr(eval_cli, "db_connection", _forbid_db)
+
+    # Interleaving --no-db exits 0 with zero-session report
+    out_dir = tmp_path / "reports"
+    code_int = eval_cli.main([
+        "--mode", "interleaving",
+        "--placement", "home_for_you",
+        "--no-db",
+        "--output-dir", str(out_dir),
+    ])
+    assert code_int == 0
+    assert "home_for_you" in capsys.readouterr().out
+
+    # Persona --offline-csv exits 0 on valid synthetic dataset, and exits 1 when a persona fails
+    bundle = _make_persona_catalog_bundle()
+    monkeypatch.setattr(eval_cli, "load_dataset_from_csv", lambda _dir: bundle)
+    code_persona = eval_cli.main([
+        "--mode", "persona",
+        "--offline-csv",
+        "--output-dir", str(out_dir),
+        "--seed", "42",
+    ])
+    assert code_persona == 0
+    assert "scifi_purist" in capsys.readouterr().out
+
+    # Failure exit code 1 when run_persona_suite reports all_passed=False
+    from recsys.simulation import personas as personas_mod
+
+    failed_report = personas_mod.PersonaSuiteReport(
+        run_id=None,
+        seed=42,
+        all_passed=False,
+        results=(),
+        report_path=None,
+    )
+    monkeypatch.setattr(personas_mod, "run_persona_suite", lambda *a, **kw: failed_report)
+    code_fail = eval_cli.main([
+        "--mode", "persona",
+        "--offline-csv",
+        "--output-dir", str(out_dir),
+    ])
+    assert code_fail == 1
