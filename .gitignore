@@ -27,4 +27,8 @@ __pycache__/
 .venv/
 recsys/reports/*.png
 recsys/reports/*.csv
+recsys/reports/*.json
+recsys/reports/interleaving_summary.md
+recsys/reports/persona_simulation_summary.md
+recsys/reports/temporal_*_summary.md
 .worktrees/

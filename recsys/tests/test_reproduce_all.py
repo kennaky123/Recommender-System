@@ -379,6 +379,7 @@ def test_render_and_write_hypothesis_summary_markdown_includes_ci_pvalues_charts
     assert "H1" in md and "H4" in md
     assert "SIMULATED SMOKE" in md
     assert "0.8900" in md
+    assert "0.9400" in md and "0.9600" in md
     assert "rmse_comparison.png" in md
 
     md_path, json_path = write_reproduce_artifacts(report, md, out_dir=tmp_path)

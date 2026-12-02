@@ -781,6 +781,7 @@ def render_hypothesis_summary_markdown(
                     headers="keys",
                     tablefmt="github",
                     showindex=False,
+                    disable_numparse=True,
                 ),
                 "",
             ]
@@ -796,6 +797,7 @@ def render_hypothesis_summary_markdown(
                     headers="keys",
                     tablefmt="github",
                     showindex=False,
+                    disable_numparse=True,
                 ),
                 "",
             ]
@@ -811,6 +813,7 @@ def render_hypothesis_summary_markdown(
                     headers="keys",
                     tablefmt="github",
                     showindex=False,
+                    disable_numparse=True,
                 ),
                 "",
             ]
@@ -839,7 +842,12 @@ def render_hypothesis_summary_markdown(
             [
                 "## Synthetic Persona Simulation Suite (5/5)",
                 "",
-                tabulate(persona_rows, headers="keys", tablefmt="github"),
+                tabulate(
+                    persona_rows,
+                    headers="keys",
+                    tablefmt="github",
+                    disable_numparse=True,
+                ),
                 "",
             ]
         )
