@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from recsys import eval as eval_cli
 from recsys.config import EvalConfig, FunkSvdConfig, RecSysConfig
 from recsys.db.loader import DatasetBundle
 from recsys.evaluation.runner import (
@@ -383,3 +384,83 @@ def test_export_report_artifacts_handles_cold_warm_nan_ci_and_prefix(tmp_path: P
     md_text = paths["md"].read_text(encoding="utf-8")
     assert "0.8500" in md_text
     assert "kfold_run_rmse_comparison.png" in md_text
+
+
+def test_eval_cli_offline_csv_runs_end_to_end_without_db_and_validates_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert eval_cli.parse_algorithms_arg("all") == DEFAULT_EVAL_ALGORITHMS
+    assert eval_cli.parse_algorithms_arg("funk_svd, baseline_bias") == (
+        "baseline_bias",
+        "funk_svd",
+    )
+    with pytest.raises(ValueError, match="Unknown algorithm"):
+        eval_cli.parse_algorithms_arg("nonexistent_algo")
+
+    csv_dir = tmp_path / "ml_csv"
+    csv_dir.mkdir()
+    pd.DataFrame([
+        {"movieId": i, "title": f"Film {i} (2020)", "genres": "Sci-Fi|Thriller" if i % 2 == 0 else "Drama|Crime"}
+        for i in range(1, 13)
+    ]).to_csv(csv_dir / "movies.csv", index=False)
+
+    base_ts = 1_640_995_200  # 2022-01-01T00:00:00Z
+    rating_rows = []
+    step = 0
+    for uid in range(1, 7):
+        for mid in range(1, 11):
+            rating_rows.append({
+                "userId": uid,
+                "movieId": mid,
+                "rating": 4.5 if (uid + mid) % 2 == 0 else 2.5,
+                "timestamp": base_ts + step * 86400,
+            })
+            step += 1
+        for mid in (11, 12):
+            rating_rows.append({
+                "userId": uid,
+                "movieId": mid,
+                "rating": 4.5,
+                "timestamp": base_ts + (500 + uid * 2 + mid) * 86400,
+            })
+    pd.DataFrame(rating_rows).to_csv(csv_dir / "ratings.csv", index=False)
+
+    def _forbid_db(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("db_connection must not be called in --offline-csv mode")
+
+    monkeypatch.setattr(eval_cli, "db_connection", _forbid_db)
+
+    out_dir = tmp_path / "reports"
+    exit_code = eval_cli.main([
+        "--mode", "offline",
+        "--protocol", "temporal_global_split",
+        "--offline-csv",
+        "--csv-dir", str(csv_dir),
+        "--output-dir", str(out_dir),
+        "--algorithms", "baseline_bias,funk_svd,switching_hybrid_mmr",
+        "--seed", "42",
+    ])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "baseline_bias" in captured.out
+    assert (out_dir / "rmse_comparison.png").exists()
+    assert (out_dir / "ndcg_vs_ild_pareto.png").exists()
+
+
+def test_eval_cli_unimplemented_task15_modes_exit_cleanly(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _block_task15(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name.startswith("recsys.simulation") or name.endswith("interleaving_analyzer"):
+            raise ModuleNotFoundError(f"No module named '{name}'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _block_task15)
+    assert eval_cli.main(["--mode", "persona"]) == 2
+    assert "Task 15" in capsys.readouterr().err
+    assert eval_cli.main(["--mode", "interleaving"]) == 2
+    assert "Task 15" in capsys.readouterr().err
