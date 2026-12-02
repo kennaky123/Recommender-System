@@ -890,6 +890,8 @@ def _build_metric_records_and_tables(
             records.append(rec)
 
             ci_map = extra_metrics.get("confidenceInterval95", {})
+            macro_user_map = extra_metrics.get("macroUser", {})
+            macro_rmse_val = _finite_or_none(macro_user_map.get("rmse"))
             rmse_ci = ci_map.get("rmse", [None, None])
             ndcg_ci = ci_map.get(ndcg_camel, [None, None])
             paired_all = extra_metrics.get("pairedTestsAll", {})
@@ -900,6 +902,7 @@ def _build_metric_records_and_tables(
                 "algorithm_name": algo,
                 "eval_k": int(k),
                 "rmse": rmse_val,
+                "macro_rmse": macro_rmse_val,
                 "rmse_ci_low": rmse_ci[0] if isinstance(rmse_ci, list) and len(rmse_ci) == 2 else None,
                 "rmse_ci_high": rmse_ci[1] if isinstance(rmse_ci, list) and len(rmse_ci) == 2 else None,
                 "mae": mae_val,
@@ -1278,20 +1281,26 @@ def _plot_rmse_comparison(summary_df: pd.DataFrame, out_path: Path) -> Path:
     fig = Figure(figsize=(9.5, 5.2))
     ax = fig.add_subplot(111)
 
-    if summary_df.empty or "rmse" not in summary_df.columns:
+    use_macro = (
+        "macro_rmse" in summary_df.columns
+        and summary_df["macro_rmse"].map(_is_finite_number).any()
+    )
+    y_col = "macro_rmse" if use_macro else "rmse"
+
+    if summary_df.empty or y_col not in summary_df.columns:
         ax.set_title("RMSE Comparison (No Data)")
         return _save_figure(fig, out_path)
 
-    valid = summary_df.loc[summary_df["rmse"].map(_is_finite_number)].copy()
+    valid = summary_df.loc[summary_df[y_col].map(_is_finite_number)].copy()
     if valid.empty:
         ax.set_title("RMSE Comparison (No Finite RMSE Values)")
         return _save_figure(fig, out_path)
 
-    valid["rmse"] = valid["rmse"].astype(float)
-    valid = valid.sort_values(by=["rmse", "algorithm_name"], ascending=[True, True]).reset_index(drop=True)
+    valid[y_col] = valid[y_col].astype(float)
+    valid = valid.sort_values(by=[y_col, "algorithm_name"], ascending=[True, True]).reset_index(drop=True)
 
     algos = [str(a) for a in valid["algorithm_name"].tolist()]
-    rmses = valid["rmse"].to_numpy(dtype=float)
+    rmses = valid[y_col].to_numpy(dtype=float)
     x_pos = np.arange(len(algos))
 
     colors = [
@@ -1306,7 +1315,7 @@ def _plot_rmse_comparison(summary_df: pd.DataFrame, out_path: Path) -> Path:
         err_low: list[float] = []
         err_high: list[float] = []
         for idx, row in valid.iterrows():
-            val = float(row["rmse"])
+            val = float(row[y_col])
             lo = row["rmse_ci_low"]
             hi = row["rmse_ci_high"]
             if _is_finite_number(lo) and _is_finite_number(hi):
@@ -1329,7 +1338,7 @@ def _plot_rmse_comparison(summary_df: pd.DataFrame, out_path: Path) -> Path:
                 zorder=5,
             )
 
-    baseline_rows = valid.loc[valid["algorithm_name"] == "baseline_bias", "rmse"]
+    baseline_rows = valid.loc[valid["algorithm_name"] == "baseline_bias", y_col]
     if not baseline_rows.empty:
         base_rmse = float(baseline_rows.iloc[0])
         ax.axhline(
@@ -1345,8 +1354,12 @@ def _plot_rmse_comparison(summary_df: pd.DataFrame, out_path: Path) -> Path:
     ax.set_ylim(0.0, max(1.0, top_val * 1.18))
     ax.set_xticks(x_pos)
     ax.set_xticklabels(algos, rotation=30, ha="right", fontsize=9)
-    ax.set_ylabel("RMSE (lower is better)")
-    ax.set_title("Rating Prediction RMSE Comparison (95% CI)")
+    ax.set_ylabel("Macro-User RMSE (lower is better)" if use_macro else "RMSE (lower is better)")
+    ax.set_title(
+        "Macro-User RMSE Comparison (95% CI)"
+        if use_macro
+        else "Rating Prediction RMSE Comparison (95% CI)"
+    )
     ax.grid(axis="y", linestyle=":", alpha=0.5)
 
     for idx, val in enumerate(rmses):

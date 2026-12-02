@@ -464,3 +464,145 @@ def test_eval_cli_unimplemented_task15_modes_exit_cleanly(
     assert "Task 15" in capsys.readouterr().err
     assert eval_cli.main(["--mode", "interleaving"]) == 2
     assert "Task 15" in capsys.readouterr().err
+
+
+def test_run_offline_evaluation_aligns_macro_rmse_with_macro_ci_in_summary_df(
+    tmp_path: Path,
+) -> None:
+    bundle = _make_eval_dataset(n_users=10, n_movies=14)
+    cfg = RecSysConfig(
+        funk_svd=FunkSvdConfig(k=4, epochs=4, patience=2),
+        evaluation=EvalConfig(test_ratio=0.2, n_folds=3, min_train_ratings=5, k_values=(5, 10)),
+    )
+    res = run_offline_evaluation(
+        bundle,
+        protocol="temporal_global_split",
+        cfg=cfg,
+        conn=None,
+        output_dir=tmp_path,
+        algorithms=("baseline_bias", "funk_svd"),
+        seed=42,
+        export_reports=True,
+    )
+    summary_df = res["summary_df"]
+    assert "macro_rmse" in summary_df.columns
+    for _, row in summary_df.iterrows():
+        lo = float(row["rmse_ci_low"])
+        hi = float(row["rmse_ci_high"])
+        macro_val = float(row["macro_rmse"])
+        assert lo <= macro_val <= hi
+        assert macro_val == pytest.approx((lo + hi) / 2.0, abs=1e-9)
+
+
+def test_run_offline_evaluation_rolls_back_and_marks_run_failed_on_error() -> None:
+    bundle = _make_eval_dataset(n_users=10, n_movies=14)
+    cfg = RecSysConfig(
+        funk_svd=FunkSvdConfig(k=4, epochs=3, patience=2),
+        evaluation=EvalConfig(test_ratio=0.2, n_folds=3, min_train_ratings=5, k_values=(5, 10)),
+    )
+    fail_conn = FakeEvalConn(fail_on_metrics=True)
+    with pytest.raises(RuntimeError, match="simulated metrics insert error"):
+        run_offline_evaluation(
+            bundle,
+            protocol="temporal_global_split",
+            cfg=cfg,
+            conn=fail_conn,
+            algorithms=("baseline_bias", "funk_svd"),
+            seed=42,
+            export_reports=False,
+        )
+    assert fail_conn.rollbacks >= 1
+    assert any(
+        "SET status = 'failed'" in sql and "completed_at = NOW()" in sql
+        for sql, _ in fail_conn.cur.queries
+    )
+
+
+def test_run_offline_evaluation_uses_natural_temporal_when_enough_cold_users(
+    tmp_path: Path,
+) -> None:
+    movies_df = pd.DataFrame([
+        {
+            "id": mid,
+            "title": f"Movie {mid}",
+            "genres": ["Sci-Fi", "Thriller"] if mid % 2 == 0 else ["Drama", "Crime"],
+            "tags": ["space"],
+            "moods": ["mind-bending"],
+            "synopsis": f"Plot summary for movie {mid}.",
+            "release_year": 2020,
+            "runtime_minutes": 100,
+        }
+        for mid in range(1, 17)
+    ])
+    base_ts = pd.Timestamp("2022-01-01", tz="UTC")
+    rows: list[dict[str, Any]] = []
+    # 6 warm users (12 train ratings each -> 72 train ratings)
+    step = 0
+    for uid in range(1, 7):
+        for mid in range(1, 13):
+            rows.append({
+                "user_id": uid,
+                "movie_id": mid,
+                "rating": 4.5 if mid % 2 == 0 else 2.5,
+                "rated_at": base_ts + pd.Timedelta(days=step),
+                "source": "movielens",
+            })
+            step += 1
+    # 6 cold users (3 train ratings each -> 18 train ratings; total train = 90)
+    for uid in range(101, 107):
+        for mid in (1, 2, 3):
+            rows.append({
+                "user_id": uid,
+                "movie_id": mid,
+                "rating": 4.5,
+                "rated_at": base_ts + pd.Timedelta(days=step),
+                "source": "movielens",
+            })
+            step += 1
+    # Test window (last 20% ~23 ratings): 6 cold users with >=1 relevant rating (>=4.0) + warm users
+    for idx, uid in enumerate(range(101, 107)):
+        for mid in (13, 14):
+            rows.append({
+                "user_id": uid,
+                "movie_id": mid,
+                "rating": 4.5,
+                "rated_at": base_ts + pd.Timedelta(days=500 + idx * 3 + mid),
+                "source": "movielens",
+            })
+    for idx, uid in enumerate(range(1, 7)):
+        for mid in (15, 16):
+            rows.append({
+                "user_id": uid,
+                "movie_id": mid,
+                "rating": 4.5,
+                "rated_at": base_ts + pd.Timedelta(days=600 + idx * 3 + mid),
+                "source": "movielens",
+            })
+
+    users_df = pd.DataFrame([
+        {"id": uid, "is_synthetic": False, "preferred_genres": [], "preferred_moods": []}
+        for uid in list(range(1, 7)) + list(range(101, 107))
+    ])
+    bundle = DatasetBundle(
+        movies_df=movies_df,
+        ratings_df=pd.DataFrame(rows),
+        watch_history_df=pd.DataFrame(columns=["user_id", "movie_id", "progress_percent", "completed", "updated_at"]),
+        watchlist_df=pd.DataFrame(columns=["user_id", "movie_id", "added_at"]),
+        users_df=users_df,
+    )
+    cfg = RecSysConfig(
+        funk_svd=FunkSvdConfig(k=4, epochs=3, patience=2),
+        evaluation=EvalConfig(test_ratio=0.22, n_folds=3, min_train_ratings=5, k_values=(5, 10)),
+    )
+    res = run_offline_evaluation(
+        bundle,
+        protocol="temporal_global_split",
+        cfg=cfg,
+        conn=None,
+        output_dir=tmp_path,
+        algorithms=("baseline_bias", "funk_svd"),
+        seed=42,
+        export_reports=False,
+    )
+    assert res["cohort_source"] == "natural_temporal"
+    assert set(res["cohort_summary_df"]["cohort_source"]) == {"natural_temporal"}
