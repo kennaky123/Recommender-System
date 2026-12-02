@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 from typing import Any
@@ -10,11 +11,18 @@ import pytest
 from recsys.evaluation.interleaving_analyzer import InterleavingReport
 from recsys.evaluation.runner import MetricRecord
 from recsys.reproduce_all import (
+    AuditCheckResult,
+    PipelineStepResult,
+    ReproduceAllReport,
+    audit_pure_vod_ui,
+    audit_synthetic_isolation,
     evaluate_h1,
     evaluate_h2,
     evaluate_h3,
     evaluate_h4,
+    render_hypothesis_summary_markdown,
     simulate_interleaving_smoke_sessions,
+    write_reproduce_artifacts,
 )
 
 
@@ -232,3 +240,149 @@ def test_evaluate_h4_distinguishes_real_telemetry_vs_simulated_smoke_vs_skip() -
     h4_skip = evaluate_h4(empty_report, seed=42, allow_simulated_smoke=False)
     assert h4_skip.status == "SKIP"
     assert h4_skip.evidence_source == "n/a"
+
+
+def test_audit_pure_vod_ui_detects_jargon_and_camel_case_assigned_team_while_ignoring_tests(
+    tmp_path: Path,
+) -> None:
+    clean_dir = tmp_path / "clean_client"
+    (clean_dir / "components").mkdir(parents=True)
+    (clean_dir / "components" / "Card.tsx").write_text(
+        "export const Card = () => <div>Recommended for you</div>;\n",
+        encoding="utf-8",
+    )
+    (clean_dir / "components" / "Card.test.tsx").write_text(
+        "// Funk SVD assignedTeam\n",
+        encoding="utf-8",
+    )
+    ok = audit_pure_vod_ui(clean_dir)
+    assert ok.passed is True
+    assert ok.checked_files == 1
+    assert ok.violations == ()
+
+    dirty_dir = tmp_path / "dirty_client"
+    dirty_dir.mkdir()
+    (dirty_dir / "Leaky.tsx").write_text(
+        "const label = 'Funk SVD'; const team = item.assignedTeam;\n",
+        encoding="utf-8",
+    )
+    bad = audit_pure_vod_ui(dirty_dir)
+    assert bad.passed is False
+    assert len(bad.violations) == 2
+
+    missing = audit_pure_vod_ui(tmp_path / "nonexistent_dir")
+    assert missing.passed is False
+    assert len(missing.violations) >= 1
+
+
+def test_audit_synthetic_isolation_verifies_required_guards(tmp_path: Path) -> None:
+    pkg = tmp_path / "recsys_pkg"
+    (pkg / "db").mkdir(parents=True)
+    (pkg / "evaluation").mkdir(parents=True)
+    (pkg / "db" / "loader.py").write_text(
+        "SQL = \"WHERE u.is_synthetic = FALSE AND r.source <> 'persona_sim'\"\n",
+        encoding="utf-8",
+    )
+    (pkg / "evaluation" / "runner.py").write_text(
+        "def run(): return filter_real_records(u, r)\n",
+        encoding="utf-8",
+    )
+    (pkg / "evaluation" / "interleaving_analyzer.py").write_text(
+        "SQL = 'WHERE u.is_synthetic = FALSE'\n",
+        encoding="utf-8",
+    )
+    assert audit_synthetic_isolation(pkg).passed is True
+
+    (pkg / "evaluation" / "interleaving_analyzer.py").write_text(
+        "SQL = 'SELECT * FROM recommendation_sessions'\n",
+        encoding="utf-8",
+    )
+    bad = audit_synthetic_isolation(pkg)
+    assert bad.passed is False
+    assert any("interleaving_analyzer.py" in v for v in bad.violations)
+
+
+def test_render_and_write_hypothesis_summary_markdown_includes_ci_pvalues_charts_and_json(
+    tmp_path: Path,
+) -> None:
+    h1 = evaluate_h1(
+        pd.DataFrame(
+            [
+                {
+                    "algorithm_name": "baseline_bias",
+                    "rmse": 0.95,
+                    "ndcg_at_10": 0.25,
+                    "ild": 0.40,
+                    "catalog_coverage": 0.15,
+                    "rmse_p_value": 1.0,
+                },
+                {
+                    "algorithm_name": "funk_svd",
+                    "rmse": 0.89,
+                    "ndcg_at_10": 0.31,
+                    "ild": 0.44,
+                    "catalog_coverage": 0.20,
+                    "rmse_p_value": 0.0005,
+                },
+            ]
+        )
+    )
+    h4 = evaluate_h4(None, seed=42, allow_simulated_smoke=True)
+    report = ReproduceAllReport(
+        seed=42,
+        git_commit="deadbeef",
+        offline_csv=True,
+        started_at_utc="2026-12-02T00:00:00Z",
+        total_duration_ms=1234,
+        steps=(
+            PipelineStepResult(
+                "offline_80_20", "PASS", 500, {"protocol": "temporal_global_split"}
+            ),
+        ),
+        hypotheses=(h1, h4),
+        audits=(AuditCheckResult("pure_vod_ui", True, 10, ()),),
+        report_paths={},
+    )
+    summary_80_20 = pd.DataFrame(
+        [
+            {
+                "algorithm_name": "baseline_bias",
+                "rmse": 0.95,
+                "rmse_ci_low": 0.94,
+                "rmse_ci_high": 0.96,
+                "ndcg_at_10": 0.25,
+                "intra_list_diversity": 0.40,
+                "catalog_coverage": 0.15,
+                "rmse_p_value": 1.0,
+            },
+            {
+                "algorithm_name": "funk_svd",
+                "rmse": 0.89,
+                "rmse_ci_low": 0.88,
+                "rmse_ci_high": 0.90,
+                "ndcg_at_10": 0.31,
+                "intra_list_diversity": 0.44,
+                "catalog_coverage": 0.20,
+                "rmse_p_value": 0.0005,
+            },
+        ]
+    )
+    md = render_hypothesis_summary_markdown(
+        report,
+        offline_80_20_df=summary_80_20,
+        chart_files=(
+            "rmse_comparison.png",
+            "ndcg_vs_ild_pareto.png",
+            "cold_vs_warm_ndcg.png",
+        ),
+    )
+    assert "H1" in md and "H4" in md
+    assert "SIMULATED SMOKE" in md
+    assert "0.8900" in md
+    assert "rmse_comparison.png" in md
+
+    md_path, json_path = write_reproduce_artifacts(report, md, out_dir=tmp_path)
+    assert md_path.name == "hypothesis_summary.md" and md_path.exists()
+    assert json_path.name == "reproduce_summary.json" and json_path.exists()
+    parsed = json.loads(json_path.read_text(encoding="utf-8"))
+    assert parsed["seed"] == 42 and parsed["git_commit"] == "deadbeef"

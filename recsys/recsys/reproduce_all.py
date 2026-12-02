@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import json
 import math
+from pathlib import Path
+import re
 from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
+from tabulate import tabulate
 
 from recsys.evaluation.interleaving_analyzer import (
     InterleavingReport,
     compute_interleaving_stats,
 )
 from recsys.evaluation.runner import MetricRecord
+from recsys.evaluation.stats import sanitize_json_floats
 
 HypothesisStatus = Literal["PASS", "WARN", "FAIL", "SKIP"]
 EvidenceSource = Literal["real", "simulated", "n/a"]
@@ -562,17 +567,345 @@ def evaluate_h4(
     )
 
 
+FORBIDDEN_UI_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Funk SVD", re.compile(r"\bfunk[\s_]+svd\b", re.IGNORECASE)),
+    ("Pearson", re.compile(r"\bpearson\b", re.IGNORECASE)),
+    ("Slope One", re.compile(r"\bslope[\s_]+one\b", re.IGNORECASE)),
+    ("Borda Count", re.compile(r"\bborda[\s_]+count\b", re.IGNORECASE)),
+    ("Adjusted Cosine", re.compile(r"\badjusted[\s_]+cosine\b", re.IGNORECASE)),
+    ("assigned_team", re.compile(r"\bassigned_team\b")),
+    ("assignedTeam", re.compile(r"\bassignedTeam\b")),
+)
+
+_UI_SOURCE_EXTENSIONS = frozenset({".ts", ".tsx", ".js", ".jsx"})
+_UI_TEST_FILE_RE = re.compile(r"\.(?:test|spec)\.(?:ts|tsx|js|jsx)$", re.IGNORECASE)
+
+
+def audit_pure_vod_ui(client_src_dir: Path) -> AuditCheckResult:
+    """Scan client/src (excluding tests) to ensure zero internal algorithm jargon or team leaks."""
+    root = Path(client_src_dir)
+    if not root.is_dir():
+        return AuditCheckResult(
+            name="pure_vod_ui",
+            passed=False,
+            checked_files=0,
+            violations=(f"Client source directory not found: {root}",),
+        )
+
+    violations: list[str] = []
+    checked_files = 0
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in _UI_SOURCE_EXTENSIONS:
+            continue
+        if "__tests__" in path.parts or _UI_TEST_FILE_RE.search(path.name):
+            continue
+        checked_files += 1
+        rel = path.relative_to(root).as_posix()
+        try:
+            content = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            content = path.read_text(encoding="utf-8", errors="replace")
+        for line_no, line in enumerate(content.splitlines(), start=1):
+            for label, pattern in FORBIDDEN_UI_PATTERNS:
+                if pattern.search(line):
+                    violations.append(f"{rel}:{line_no} ({label})")
+
+    return AuditCheckResult(
+        name="pure_vod_ui",
+        passed=len(violations) == 0,
+        checked_files=checked_files,
+        violations=tuple(violations),
+    )
+
+
+def audit_synthetic_isolation(recsys_pkg_dir: Path) -> AuditCheckResult:
+    """Verify synthetic user/rating isolation guards exist across loader, runner, and analyzer."""
+    root = Path(recsys_pkg_dir)
+    if not root.is_dir():
+        return AuditCheckResult(
+            name="synthetic_isolation",
+            passed=False,
+            checked_files=0,
+            violations=(f"RecSys package directory not found: {root}",),
+        )
+
+    checks: tuple[tuple[Path, tuple[tuple[str, tuple[str, ...]], ...]], ...] = (
+        (
+            root / "db" / "loader.py",
+            (
+                ("is_synthetic = FALSE", ("is_synthetic = FALSE",)),
+                ("persona_sim", ("persona_sim",)),
+            ),
+        ),
+        (
+            root / "evaluation" / "runner.py",
+            (
+                (
+                    "filter_real_records or is_synthetic = FALSE",
+                    ("filter_real_records", "is_synthetic = FALSE"),
+                ),
+            ),
+        ),
+        (
+            root / "evaluation" / "interleaving_analyzer.py",
+            (("is_synthetic = FALSE", ("is_synthetic = FALSE",)),),
+        ),
+    )
+
+    violations: list[str] = []
+    checked_files = 0
+    for file_path, required_groups in checks:
+        rel = file_path.relative_to(root).as_posix()
+        if not file_path.is_file():
+            violations.append(f"{rel}: missing required module")
+            continue
+        checked_files += 1
+        text = file_path.read_text(encoding="utf-8")
+        for label, options in required_groups:
+            if not any(opt in text for opt in options):
+                violations.append(f"{rel}: missing isolation guard ({label})")
+
+    return AuditCheckResult(
+        name="synthetic_isolation",
+        passed=len(violations) == 0,
+        checked_files=checked_files,
+        violations=tuple(violations),
+    )
+
+
+def _fmt_4(value: Any) -> str:
+    val = _finite_float(value)
+    return f"{val:.4f}" if val is not None else "-"
+
+
+def _fmt_df_4decimals(df: pd.DataFrame) -> pd.DataFrame:
+    formatted = df.copy()
+    for col in formatted.columns:
+        if pd.api.types.is_bool_dtype(formatted[col]):
+            formatted[col] = formatted[col].map(lambda v: str(bool(v)) if pd.notna(v) else "-")
+        elif pd.api.types.is_integer_dtype(formatted[col]):
+            formatted[col] = formatted[col].map(lambda v: str(int(v)) if pd.notna(v) else "-")
+        elif pd.api.types.is_float_dtype(formatted[col]) or pd.api.types.is_numeric_dtype(
+            formatted[col]
+        ):
+            formatted[col] = formatted[col].map(_fmt_4)
+        else:
+            formatted[col] = formatted[col].map(
+                lambda v: "-"
+                if v is None or (isinstance(v, float) and not math.isfinite(v))
+                else (_fmt_4(v) if isinstance(v, (int, float)) else str(v))
+            )
+    return formatted
+
+
+def render_hypothesis_summary_markdown(
+    report: ReproduceAllReport,
+    *,
+    offline_80_20_df: pd.DataFrame | None = None,
+    cohort_df: pd.DataFrame | None = None,
+    offline_5fold_df: pd.DataFrame | None = None,
+    persona_results: Sequence[Any] = (),
+    chart_files: Sequence[str] = (),
+) -> str:
+    """Compile the academic Milestone 5 hypothesis verification report in Markdown."""
+    mode_label = "offline-csv" if report.offline_csv else "postgresql-live"
+    lines: list[str] = [
+        "# Milestone 5 Verification Report — Research Hypotheses (H1–H4)",
+        "",
+        "## Run Metadata",
+        "",
+        f"- **Seed:** `{report.seed}`",
+        f"- **Git Commit:** `{report.git_commit or 'unavailable'}`",
+        f"- **Mode:** `{mode_label}`",
+        f"- **Started At (UTC):** `{report.started_at_utc}`",
+        f"- **Total Duration:** `{report.total_duration_ms} ms`",
+        "",
+        "## Hypothesis Summary (H1–H4)",
+        "",
+    ]
+
+    hyp_rows = [
+        {
+            "Hypothesis": f"{h.code}: {h.title}",
+            "Status": h.status,
+            "Evidence": h.evidence_source,
+            "Threshold": h.threshold_note,
+            "Summary": h.summary,
+        }
+        for h in report.hypotheses
+    ]
+    lines.append(tabulate(hyp_rows, headers="keys", tablefmt="github"))
+    lines.append("")
+
+    for h in report.hypotheses:
+        if h.code == "H4" and h.evidence_source == "simulated":
+            lines.extend(
+                [
+                    "> **[SIMULATED SMOKE]** `H4` telemetry in Domain C has `0` decisive real user clicks; "
+                    "the `H4` row above uses a deterministic synthetic click-model smoke test (`seed="
+                    f"{report.seed}`) and is explicitly flagged `WARN` until live VOD UI clicks are collected.",
+                    "",
+                ]
+            )
+            break
+
+    if offline_80_20_df is not None and not offline_80_20_df.empty:
+        lines.extend(
+            [
+                "## Offline Evaluation — Temporal Global Split (80/20)",
+                "",
+                tabulate(
+                    _fmt_df_4decimals(offline_80_20_df),
+                    headers="keys",
+                    tablefmt="github",
+                    showindex=False,
+                ),
+                "",
+            ]
+        )
+
+    if cohort_df is not None and not cohort_df.empty:
+        lines.extend(
+            [
+                "## Cold-Start vs. Warm Cohort Breakdown (< 8 vs >= 8 Train Ratings)",
+                "",
+                tabulate(
+                    _fmt_df_4decimals(cohort_df),
+                    headers="keys",
+                    tablefmt="github",
+                    showindex=False,
+                ),
+                "",
+            ]
+        )
+
+    if offline_5fold_df is not None and not offline_5fold_df.empty:
+        lines.extend(
+            [
+                "## Offline Evaluation — Temporal Expanding-Window 5-Fold",
+                "",
+                tabulate(
+                    _fmt_df_4decimals(offline_5fold_df),
+                    headers="keys",
+                    tablefmt="github",
+                    showindex=False,
+                ),
+                "",
+            ]
+        )
+
+    if persona_results:
+        persona_rows = []
+        for p in persona_results:
+            metrics_dict = getattr(p, "metrics", {}) or {}
+            formatted_metrics = ", ".join(
+                f"{k}={_fmt_4(v) if isinstance(v, float) else v}"
+                for k, v in metrics_dict.items()
+            )
+            persona_rows.append(
+                {
+                    "Persona": getattr(p, "persona_key", "-"),
+                    "Tier": getattr(p, "tier", "-"),
+                    "Top-K": getattr(p, "top_k", "-"),
+                    "User Bias": _fmt_4(getattr(p, "user_bias", None)),
+                    "Mean Score": _fmt_4(getattr(p, "mean_predicted_score", None)),
+                    "Status": "PASS" if getattr(p, "passed", False) else "FAIL",
+                    "Assertions": formatted_metrics or "-",
+                }
+            )
+        lines.extend(
+            [
+                "## Synthetic Persona Simulation Suite (5/5)",
+                "",
+                tabulate(persona_rows, headers="keys", tablefmt="github"),
+                "",
+            ]
+        )
+
+    if report.steps:
+        step_rows = [
+            {
+                "Step": s.step_name,
+                "Status": s.status,
+                "Duration (ms)": s.duration_ms,
+                "Details": json.dumps(sanitize_json_floats(s.details), ensure_ascii=False),
+            }
+            for s in report.steps
+        ]
+        lines.extend(
+            [
+                "## Pipeline Steps",
+                "",
+                tabulate(step_rows, headers="keys", tablefmt="github"),
+                "",
+            ]
+        )
+
+    if report.audits:
+        audit_rows = [
+            {
+                "Audit": a.name,
+                "Status": "PASS" if a.passed else "FAIL",
+                "Checked Files": a.checked_files,
+                "Violations": "; ".join(a.violations[:5]) if a.violations else "0",
+            }
+            for a in report.audits
+        ]
+        lines.extend(
+            [
+                "## Governance Audits",
+                "",
+                tabulate(audit_rows, headers="keys", tablefmt="github"),
+                "",
+            ]
+        )
+
+    if chart_files:
+        lines.extend(["## Generated Charts & Report Artifacts", ""])
+        for name in chart_files:
+            lines.append(f"- [`{name}`](./{name})")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def write_reproduce_artifacts(
+    report: ReproduceAllReport,
+    markdown_text: str,
+    *,
+    out_dir: Path,
+) -> tuple[Path, Path]:
+    """Write `hypothesis_summary.md` and JSON-safe `reproduce_summary.json` into `out_dir`."""
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    md_path = target_dir / "hypothesis_summary.md"
+    json_path = target_dir / "reproduce_summary.json"
+
+    md_path.write_text(markdown_text, encoding="utf-8")
+    payload = sanitize_json_floats(asdict(report))
+    json_path.write_text(
+        json.dumps(payload, indent=2, allow_nan=False, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return md_path, json_path
+
+
 __all__ = [
     "AuditCheckResult",
     "EvidenceSource",
+    "FORBIDDEN_UI_PATTERNS",
     "HypothesisResult",
     "HypothesisStatus",
     "PipelineStepResult",
     "ReproduceAllReport",
     "StepStatus",
+    "audit_pure_vod_ui",
+    "audit_synthetic_isolation",
     "evaluate_h1",
     "evaluate_h2",
     "evaluate_h3",
     "evaluate_h4",
+    "render_hypothesis_summary_markdown",
     "simulate_interleaving_smoke_sessions",
+    "write_reproduce_artifacts",
 ]
