@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
-from collections import Counter
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -23,6 +24,8 @@ from recsys.evaluation.runner import (
     insert_experiment_metrics,
 )
 from recsys.evaluation.stats import sanitize_json_floats
+
+logger = logging.getLogger(__name__)
 
 POSITIVE_INTERLEAVING_EVENTS: tuple[str, ...] = (
     "click",
@@ -245,8 +248,7 @@ def analyze_interleaving_sessions(
     persist: bool = True,
 ) -> InterleavingReport:
     """Query Domain C interleaving sessions (excluding synthetic users) and persist to Domain D."""
-    session_rows: list[dict[str, Any]] = []
-    pair_counts: Counter[tuple[str | None, str | None]] = Counter()
+    sessions_by_pair: dict[tuple[str | None, str | None], list[dict[str, Any]]] = defaultdict(list)
 
     if conn is not None:
         with conn.cursor() as cur:
@@ -258,8 +260,7 @@ def analyze_interleaving_sessions(
                 str(algo_a) if algo_a is not None else None,
                 str(algo_b) if algo_b is not None else None,
             )
-            pair_counts[pair] += 1
-            session_rows.append(
+            sessions_by_pair[pair].append(
                 {
                     "impr_a": int(impr_a or 0),
                     "impr_b": int(impr_b or 0),
@@ -270,11 +271,23 @@ def analyze_interleaving_sessions(
 
     algo_a: str | None = None
     algo_b: str | None = None
-    if pair_counts:
-        algo_a, algo_b = sorted(
-            pair_counts.items(),
-            key=lambda kv: (-kv[1], kv[0][0] or "", kv[0][1] or ""),
-        )[0][0]
+    session_rows: list[dict[str, Any]] = []
+    if sessions_by_pair:
+        sorted_pairs = sorted(
+            sessions_by_pair.items(),
+            key=lambda kv: (-len(kv[1]), kv[0][0] or "", kv[0][1] or ""),
+        )
+        (algo_a, algo_b), session_rows = sorted_pairs[0]
+        if len(sorted_pairs) > 1:
+            logger.warning(
+                "Multiple interleaving algorithm pairs found for placement=%s (%d distinct pairs); "
+                "analyzing dominant pair (%s vs %s, n=%d sessions) only.",
+                placement,
+                len(sorted_pairs),
+                algo_a,
+                algo_b,
+                len(session_rows),
+            )
 
     stats = compute_interleaving_stats(session_rows)
     run_id: str | None = None

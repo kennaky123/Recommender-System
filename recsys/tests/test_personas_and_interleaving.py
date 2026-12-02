@@ -391,3 +391,58 @@ def test_eval_cli_wires_persona_and_interleaving_without_db_when_offline(
         "--output-dir", str(out_dir),
     ])
     assert code_fail == 1
+
+
+def test_analyze_interleaving_sessions_filters_to_dominant_algo_pair_and_warns_on_mixed_pairs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class MixedCursor:
+        def execute(self, sql: str, params: Any = None) -> None:
+            self._last_sql = " ".join(sql.split())
+
+        def executemany(self, sql: str, seq: Any) -> None:
+            pass
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            if "FROM recommendation_sessions" in self._last_sql:
+                return [
+                    ("sess-1", "switching_hybrid_mmr", "funk_svd", 4, 4, 2, 0),
+                    ("sess-2", "switching_hybrid_mmr", "funk_svd", 4, 4, 1, 0),
+                    ("sess-3", "switching_hybrid_mmr", "funk_svd", 4, 4, 0, 1),
+                    ("sess-other", "borda_hybrid", "item_knn", 4, 4, 0, 4),
+                ]
+            return []
+
+        def fetchone(self) -> tuple[str]:
+            return ("33333333-3333-4333-8333-333333333333",)
+
+        def __enter__(self) -> MixedCursor:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+    class MixedConn:
+        def __init__(self) -> None:
+            self.cur = MixedCursor()
+
+        def cursor(self) -> MixedCursor:
+            return self.cur
+
+        def commit(self) -> None:
+            pass
+
+        def rollback(self) -> None:
+            pass
+
+    with caplog.at_level("WARNING"):
+        report = analyze_interleaving_sessions(
+            MixedConn(), placement="home_for_you", output_dir=tmp_path, persist=False
+        )
+    assert report.algo_a == "switching_hybrid_mmr"
+    assert report.algo_b == "funk_svd"
+    assert report.total_sessions == 3
+    assert report.wins_a == 2
+    assert report.wins_b == 1
+    assert report.total_clicks_b == 1
+    assert any("Multiple interleaving algorithm pairs" in rec.message for rec in caplog.records)

@@ -219,3 +219,32 @@ test('HybridRecommendationService keeps SINGLE when interleaving disabled and su
   assert.equal(feed.newForYou.length, 8);
   assert.equal('assignedTeam' in feed.newForYou[0], false);
 });
+
+test('HybridRecommendationService resolves hybrid_borda alias and persists canonical fallback algorithm in Domain C', async () => {
+  const bordaTel = new InMemoryTelemetryRepository({ warn: () => {} });
+  const bordaSvc = buildServiceWithInterleaving({
+    enabled: true,
+    algoA: 'hybrid_borda',
+    algoB: 'unknown_algo_name',
+    telemetryRepo: bordaTel,
+  });
+
+  const feed = await bordaSvc.service.generateFeed(1, 'all', 'home');
+  assert.equal(feed.newForYou.length, 8);
+
+  const session = bordaTel
+    .getBufferedSessions()
+    .find((s) => s.placement === 'home_for_you');
+  assert.ok(session);
+  assert.deepEqual(session.interleavingConfig, {
+    method: 'team_draft',
+    algoA: 'borda_hybrid',
+    algoB: 'switching_hybrid',
+    firstTurn: 'A',
+    listSize: 8,
+  });
+  const teamA = session.impressions.filter((i) => i.assignedTeam === 'A');
+  const teamB = session.impressions.filter((i) => i.assignedTeam === 'B');
+  assert.ok(teamA.length > 0 && teamA.every((i) => i.sourceAlgorithm === 'borda_hybrid'));
+  assert.ok(teamB.length > 0 && teamB.every((i) => i.sourceAlgorithm === 'switching_hybrid'));
+});

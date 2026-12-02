@@ -240,6 +240,27 @@ export class HybridRecommendationService
     return unseen.length >= 8 ? unseen : pool;
   }
 
+  private resolveInterleavingAlgorithm(algorithmName: string): string {
+    const normalized = algorithmName.trim().toLowerCase();
+    if (normalized === 'hybrid_borda' || normalized === 'borda_hybrid') {
+      return 'borda_hybrid';
+    }
+    if (
+      normalized === 'switching_hybrid_mmr' ||
+      normalized === 'switching_hybrid' ||
+      SINGLE_MODE_ALGOS.has(normalized as ScoringMode)
+    ) {
+      return normalized;
+    }
+    if (!this.warnedUnknownAlgos.has(normalized)) {
+      this.warnedUnknownAlgos.add(normalized);
+      console.warn(
+        `[Interleaving] Unknown algorithm '${algorithmName}'; falling back to 'switching_hybrid'`
+      );
+    }
+    return 'switching_hybrid';
+  }
+
   private rankCandidatesForAlgorithm(
     candidates: MediaEntity[],
     context: ScoringContext,
@@ -249,7 +270,7 @@ export class HybridRecommendationService
     limit: number
   ): RecommendedMovieDTO[] {
     if (candidates.length === 0 || limit <= 0) return [];
-    const normalized = algorithmName.trim().toLowerCase();
+    const normalized = this.resolveInterleavingAlgorithm(algorithmName);
 
     if (normalized === 'borda_hybrid') {
       return this.deps.orchestrator
@@ -295,11 +316,6 @@ export class HybridRecommendationService
       mode = 'switching';
     } else if (SINGLE_MODE_ALGOS.has(normalized as ScoringMode)) {
       mode = normalized as ScoringMode;
-    } else if (!this.warnedUnknownAlgos.has(normalized)) {
-      this.warnedUnknownAlgos.add(normalized);
-      console.warn(
-        `[Interleaving] Unknown algorithm '${algorithmName}'; falling back to 'switching_hybrid'`
-      );
     }
 
     return candidates
@@ -493,8 +509,12 @@ export class HybridRecommendationService
         user
       );
       if (forYouCandidates.length > 0) {
-        const algoA = interleavingCfg.interleavingAlgoA;
-        const algoB = interleavingCfg.interleavingAlgoB;
+        const algoA = this.resolveInterleavingAlgorithm(
+          interleavingCfg.interleavingAlgoA
+        );
+        const algoB = this.resolveInterleavingAlgorithm(
+          interleavingCfg.interleavingAlgoB
+        );
         const listA = this.rankCandidatesForAlgorithm(
           forYouCandidates,
           context,
