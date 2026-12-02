@@ -661,3 +661,145 @@ def test_reproduce_all_returns_exit_1_when_audit_or_strict_hypothesis_fails(
 
     monkeypatch.setattr(rep, "run_reproduce_all", lambda **kwargs: skip_report)
     assert rep.main(["--offline-csv", "--strict-hypotheses"]) == 1
+
+
+def test_reproduce_all_db_mode_wires_parity_invalidation_rollback_and_fail_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import recsys.reproduce_all as rep
+    from recsys.cli import CacheInvalidationResult
+    from recsys.config import RecSysConfig
+    from recsys.simulation.personas import PersonaSuiteReport
+    from recsys.train import TrainRunReport
+    from recsys.verify_parity import ParityReport
+
+    class _FakeConn:
+        def __init__(self) -> None:
+            self.rollback_calls = 0
+
+        def rollback(self) -> None:
+            self.rollback_calls += 1
+
+        def __enter__(self) -> "_FakeConn":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    opened_conns: list[_FakeConn] = []
+
+    def _fake_db_connection(_url: str) -> _FakeConn:
+        c = _FakeConn()
+        opened_conns.append(c)
+        return c
+
+    monkeypatch.setattr(rep, "db_connection", _fake_db_connection)
+    monkeypatch.setattr(rep, "load_config", lambda: RecSysConfig(reports_dir=tmp_path / "reports"))
+
+    seen_exclude_synthetic: list[bool] = []
+    monkeypatch.setattr(
+        rep,
+        "load_dataset_from_db",
+        lambda _conn, exclude_synthetic=True: (
+            seen_exclude_synthetic.append(bool(exclude_synthetic)) or object()
+        ),
+    )
+    monkeypatch.setattr(
+        rep,
+        "train_and_publish_models",
+        lambda *a, **k: TrainRunReport((), {}, 10, False, None),
+    )
+    invalidation_calls: list[str] = []
+    monkeypatch.setattr(
+        rep,
+        "notify_cache_invalidation",
+        lambda url, **k: (
+            invalidation_calls.append(url)
+            or CacheInvalidationResult(True, 200, url, "ok")
+        ),
+    )
+    monkeypatch.setattr(
+        rep,
+        "run_parity_verification",
+        lambda **k: ParityReport(
+            passed=False,
+            tolerance=1e-3,
+            pair_count=20,
+            cold_pair_count=10,
+            warm_pair_count=10,
+            active_versions={},
+            components=(),
+            overall_max_abs_diff=0.05,
+            failure_reasons=("exceeded tolerance",),
+        ),
+    )
+
+    def _exploding_eval(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("simulated SQL failure before run_id")
+
+    monkeypatch.setattr(rep, "run_offline_evaluation", _exploding_eval)
+
+    persona_called: list[bool] = []
+    monkeypatch.setattr(
+        rep,
+        "run_persona_suite",
+        lambda *a, **k: (
+            persona_called.append(True) or PersonaSuiteReport(None, 42, True, (), None)
+        ),
+    )
+
+    persist_flags: list[bool] = []
+    monkeypatch.setattr(
+        rep,
+        "analyze_interleaving_sessions",
+        lambda *a, **k: (
+            persist_flags.append(bool(k.get("persist")))
+            or InterleavingReport(
+                placement="home_for_you",
+                algo_a="a",
+                algo_b="b",
+                total_sessions=0,
+                decisive_sessions=0,
+                wins_a=0,
+                wins_b=0,
+                ties=0,
+                win_rate_a=0.5,
+                win_rate_a_ci95=(0.0, 1.0),
+                ctr_a=0.0,
+                ctr_b=0.0,
+                delta_ctr=0.0,
+                p_value=1.0,
+                paired_p_value=1.0,
+                total_clicks_a=0,
+                total_clicks_b=0,
+                total_impr_a=0,
+                total_impr_b=0,
+                run_id=None,
+                report_path=None,
+                is_simulated=False,
+            )
+        ),
+    )
+
+    clean_client = tmp_path / "clean_client"
+    clean_client.mkdir()
+    (clean_client / "Home.tsx").write_text("export const x = 'VOD';\n", encoding="utf-8")
+
+    report = rep.run_reproduce_all(
+        offline_csv=False,
+        seed=42,
+        output_dir=tmp_path / "reports",
+        client_src_dir=clean_client,
+    )
+    assert seen_exclude_synthetic == [True]
+    assert len(invalidation_calls) == 1
+    assert persist_flags == [True]
+    assert persona_called == [True]
+    # eval_conn is the second connection opened (after read_conn) and must be rolled back on stage failures
+    assert len(opened_conns) == 2
+    assert opened_conns[1].rollback_calls == 2
+    assert any(s.step_name == "verify_parity" and s.status == "FAIL" for s in report.steps)
+    assert any(s.step_name == "offline_80_20" and s.status == "FAIL" for s in report.steps)
+
+    monkeypatch.setattr(rep, "run_reproduce_all", lambda **kwargs: report)
+    assert rep.main([]) == 1

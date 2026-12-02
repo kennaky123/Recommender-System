@@ -972,6 +972,15 @@ def _collect_chart_files(out_dir: Path) -> list[str]:
     return ordered
 
 
+def _safe_rollback(conn: Any | None) -> None:
+    if conn is None:
+        return
+    try:
+        conn.rollback()
+    except Exception:
+        pass
+
+
 def _run_offline_and_persona_stages(
     *,
     dataset: Any,
@@ -1015,6 +1024,7 @@ def _run_offline_and_persona_stages(
         )
     except Exception as exc:
         logger.exception("offline_80_20 failed: %s", exc)
+        _safe_rollback(conn)
         steps.append(
             PipelineStepResult(
                 step_name="offline_80_20",
@@ -1051,6 +1061,7 @@ def _run_offline_and_persona_stages(
         )
     except Exception as exc:
         logger.exception("offline_5fold failed: %s", exc)
+        _safe_rollback(conn)
         steps.append(
             PipelineStepResult(
                 step_name="offline_5fold",
@@ -1087,6 +1098,7 @@ def _run_offline_and_persona_stages(
         )
     except Exception as exc:
         logger.exception("persona suite failed: %s", exc)
+        _safe_rollback(conn)
         steps.append(
             PipelineStepResult(
                 step_name="persona",
@@ -1120,6 +1132,7 @@ def _run_offline_and_persona_stages(
         )
     except Exception as exc:
         logger.exception("interleaving analysis failed: %s", exc)
+        _safe_rollback(conn)
         steps.append(
             PipelineStepResult(
                 step_name="interleaving",
