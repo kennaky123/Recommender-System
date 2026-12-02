@@ -6,16 +6,24 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import pandas as pd
 import pytest
 
+from recsys.config import EvalConfig, FunkSvdConfig, RecSysConfig
+from recsys.db.loader import DatasetBundle
 from recsys.evaluation.runner import (
     DEFAULT_EVAL_ALGORITHMS,
     MetricRecord,
+    build_popularity_rankings,
     create_experiment_run,
     fail_experiment_run,
+    filter_aux_tables_by_cutoff,
     finalize_experiment_run,
+    fit_evaluation_models,
     get_git_commit_short,
     insert_experiment_metrics,
+    run_offline_evaluation,
 )
 
 
@@ -134,3 +142,158 @@ def test_get_git_commit_short_returns_none_when_git_unavailable(
 
     monkeypatch.setattr(subprocess, "run", _raise_missing)
     assert get_git_commit_short(tmp_path) is None
+
+
+def _make_eval_dataset(n_users: int = 10, n_movies: int = 16) -> DatasetBundle:
+    genres_pool = [
+        ["Sci-Fi", "Thriller"],
+        ["Drama", "Crime"],
+        ["Comedy", "Adventure"],
+        ["Action", "Mystery"],
+    ]
+    movies_df = pd.DataFrame([
+        {
+            "id": mid,
+            "title": f"Movie {mid}",
+            "genres": genres_pool[mid % len(genres_pool)],
+            "tags": ["space" if mid % 2 == 0 else "classic"],
+            "moods": ["mind-bending" if mid % 2 == 0 else "dramatic"],
+            "synopsis": f"Storyline about adventure number {mid}.",
+            "release_year": 2010 + (mid % 12),
+            "runtime_minutes": 95 + (mid % 30),
+        }
+        for mid in range(1, n_movies + 1)
+    ])
+    base_ts = pd.Timestamp("2022-01-01", tz="UTC")
+    rating_rows: list[dict[str, Any]] = []
+    day_offset = 0
+    for uid in range(1, n_users + 1):
+        for mid in range(1, n_movies - 2):  # 14 ratings per user -> ~11 train, ~3 test
+            score = 4.5 if (uid + mid) % 2 == 0 else 2.5
+            rating_rows.append({
+                "user_id": uid,
+                "movie_id": mid,
+                "rating": score,
+                "rated_at": base_ts + pd.Timedelta(days=day_offset),
+                "source": "movielens",
+            })
+            day_offset += 1
+    # Ensure future timestamps for final test items across all users
+    for uid in range(1, n_users + 1):
+        for mid in (n_movies - 1, n_movies):
+            rating_rows.append({
+                "user_id": uid,
+                "movie_id": mid,
+                "rating": 4.5 if (uid + mid) % 2 == 0 else 3.5,
+                "rated_at": base_ts + pd.Timedelta(days=500 + uid * 3 + mid),
+                "source": "movielens",
+            })
+    # Add synthetic user + persona_sim rating that MUST be isolated out
+    rating_rows.append({
+        "user_id": 999,
+        "movie_id": 1,
+        "rating": 5.0,
+        "rated_at": base_ts + pd.Timedelta(days=1),
+        "source": "explicit_ui",
+    })
+    rating_rows.append({
+        "user_id": 1,
+        "movie_id": n_movies,
+        "rating": 5.0,
+        "rated_at": base_ts + pd.Timedelta(days=2),
+        "source": "persona_sim",
+    })
+
+    users_df = pd.DataFrame(
+        [{"id": uid, "is_synthetic": False, "preferred_genres": [], "preferred_moods": []} for uid in range(1, n_users + 1)]
+        + [{"id": 999, "is_synthetic": True, "preferred_genres": [], "preferred_moods": []}]
+    )
+    watch_history_df = pd.DataFrame([
+        {"user_id": 1, "movie_id": 1, "progress_percent": 90.0, "completed": True, "updated_at": base_ts + pd.Timedelta(days=5)},
+        {"user_id": 1, "movie_id": n_movies, "progress_percent": 100.0, "completed": True, "updated_at": base_ts + pd.Timedelta(days=999)},
+    ])
+    watchlist_df = pd.DataFrame([
+        {"user_id": 1, "movie_id": 2, "added_at": base_ts + pd.Timedelta(days=5)},
+        {"user_id": 1, "movie_id": n_movies, "added_at": base_ts + pd.Timedelta(days=999)},
+    ])
+    return DatasetBundle(
+        movies_df=movies_df,
+        ratings_df=pd.DataFrame(rating_rows),
+        watch_history_df=watch_history_df,
+        watchlist_df=watchlist_df,
+        users_df=users_df,
+    )
+
+
+def test_filter_aux_tables_by_cutoff_blocks_future_watch_and_watchlist_leakage() -> None:
+    bundle = _make_eval_dataset(n_users=2, n_movies=6)
+    cutoff = pd.Timestamp("2022-02-01", tz="UTC")
+    wh_clean, wl_clean = filter_aux_tables_by_cutoff(bundle.watch_history_df, bundle.watchlist_df, cutoff)
+    assert len(wh_clean) == 1 and int(wh_clean.iloc[0]["movie_id"]) == 1
+    assert len(wl_clean) == 1 and int(wl_clean.iloc[0]["movie_id"]) == 2
+
+
+def test_fit_evaluation_models_reuses_base_models_and_runs_all_10_algorithms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _make_eval_dataset(n_users=10, n_movies=14)
+    cfg = RecSysConfig(
+        funk_svd=FunkSvdConfig(k=4, epochs=5, patience=2),
+        evaluation=EvalConfig(test_ratio=0.2, n_folds=3, min_train_ratings=5, k_values=(5, 10)),
+    )
+    fit_calls: list[str] = []
+    from recsys.models.funk_svd import FunkSvdBiasRecommender
+
+    orig_fit = FunkSvdBiasRecommender.fit
+
+    def _counted_svd_fit(self: FunkSvdBiasRecommender, *args: Any, **kwargs: Any) -> Any:
+        fit_calls.append("funk_svd")
+        return orig_fit(self, *args, **kwargs)
+
+    monkeypatch.setattr(FunkSvdBiasRecommender, "fit", _counted_svd_fit)
+
+    fake_conn = FakeEvalConn()
+    res = run_offline_evaluation(
+        bundle,
+        protocol="temporal_global_split",
+        cfg=cfg,
+        conn=fake_conn,
+        output_dir=tmp_path,
+        seed=42,
+        export_reports=False,
+    )
+    # Funk SVD fit once on main split + once on prefix cold-start cohort (NOT 4x for hybrids)
+    assert len(fit_calls) <= 2
+    assert res["run_id"] is not None
+    assert res["cohort_source"] == "prefix_masked_5"
+    assert set(res["summary_df"]["algorithm_name"]) == set(DEFAULT_EVAL_ALGORITHMS)
+    assert len(res["records"]) == len(DEFAULT_EVAL_ALGORITHMS) * 2  # k in (5, 10)
+    assert any("SET status = 'completed'" in sql for sql, _ in fake_conn.cur.queries)
+    # Verify extra_metrics schema §4.2.D
+    svd_k10 = next(r for r in res["records"] if r.algorithm_name == "funk_svd" and r.eval_k == 10)
+    assert "macroUser" in svd_k10.extra_metrics
+    assert "confidenceInterval95" in svd_k10.extra_metrics
+    assert "pairedTestVsBaseline" in svd_k10.extra_metrics
+    assert "longTailShareAt10" in svd_k10.extra_metrics
+
+
+def test_run_offline_evaluation_expanding_kfold_aggregates_folds(tmp_path: Path) -> None:
+    bundle = _make_eval_dataset(n_users=10, n_movies=14)
+    cfg = RecSysConfig(
+        funk_svd=FunkSvdConfig(k=4, epochs=4, patience=2),
+        evaluation=EvalConfig(test_ratio=0.2, n_folds=3, min_train_ratings=3, k_values=(5, 10)),
+    )
+    res = run_offline_evaluation(
+        bundle,
+        protocol="temporal_expanding_5fold",
+        cfg=cfg,
+        conn=None,
+        output_dir=tmp_path,
+        algorithms=("baseline_bias", "funk_svd", "switching_hybrid_mmr"),
+        seed=42,
+        export_reports=False,
+    )
+    assert res["experiment_type"] == "offline_kfold"
+    assert len(res["summary_df"]) == 3
+    svd_k10 = next(r for r in res["records"] if r.algorithm_name == "funk_svd" and r.eval_k == 10)
+    assert len(svd_k10.extra_metrics.get("perFold", [])) >= 1

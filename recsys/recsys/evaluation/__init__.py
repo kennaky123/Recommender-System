@@ -9,6 +9,14 @@ from recsys.evaluation.metrics import (
     compute_ranking_metrics_for_user,
     evaluate_predictions,
 )
+from recsys.evaluation.runner import (
+    DEFAULT_EVAL_ALGORITHMS,
+    MetricRecord,
+    build_popularity_rankings,
+    filter_aux_tables_by_cutoff,
+    fit_evaluation_models,
+    run_offline_evaluation,
+)
 from recsys.evaluation.splits import (
     SplitResult,
     build_cold_start_prefix_split,
@@ -27,19 +35,25 @@ from recsys.evaluation.stats import (
 
 __all__ = [
     "AccuracySummary",
+    "DEFAULT_EVAL_ALGORITHMS",
     "EvaluationResult",
     "MeanCI95",
+    "MetricRecord",
     "PairedTestResult",
     "RankingAndBeyondSummary",
     "SplitResult",
     "build_cold_start_prefix_split",
+    "build_popularity_rankings",
     "build_split_config_payload",
     "compute_accuracy_metrics",
     "compute_beyond_accuracy_metrics",
     "compute_mean_and_ci95",
     "compute_ranking_metrics_for_user",
     "evaluate_predictions",
+    "filter_aux_tables_by_cutoff",
+    "fit_evaluation_models",
     "paired_significance_test",
+    "run_offline_evaluation",
     "sanitize_json_floats",
     "summarize_with_ci_and_tests",
     "temporal_expanding_kfold",
