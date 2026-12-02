@@ -17,6 +17,7 @@ from recsys.evaluation.runner import (
     MetricRecord,
     build_popularity_rankings,
     create_experiment_run,
+    export_report_artifacts,
     fail_experiment_run,
     filter_aux_tables_by_cutoff,
     finalize_experiment_run,
@@ -260,12 +261,14 @@ def test_fit_evaluation_models_reuses_base_models_and_runs_all_10_algorithms(
         conn=fake_conn,
         output_dir=tmp_path,
         seed=42,
-        export_reports=False,
+        export_reports=True,
     )
     # Funk SVD fit once on main split + once on prefix cold-start cohort (NOT 4x for hybrids)
     assert len(fit_calls) <= 2
     assert res["run_id"] is not None
     assert res["cohort_source"] == "prefix_masked_5"
+    assert res["report_paths"]["rmse_png"].exists()
+    assert res["report_paths"]["cold_warm_png"].exists()
     assert set(res["summary_df"]["algorithm_name"]) == set(DEFAULT_EVAL_ALGORITHMS)
     assert len(res["records"]) == len(DEFAULT_EVAL_ALGORITHMS) * 2  # k in (5, 10)
     assert any("SET status = 'completed'" in sql for sql, _ in fake_conn.cur.queries)
@@ -297,3 +300,86 @@ def test_run_offline_evaluation_expanding_kfold_aggregates_folds(tmp_path: Path)
     assert len(res["summary_df"]) == 3
     svd_k10 = next(r for r in res["records"] if r.algorithm_name == "funk_svd" and r.eval_k == 10)
     assert len(svd_k10.extra_metrics.get("perFold", [])) >= 1
+
+
+def test_export_report_artifacts_writes_markdown_csv_and_png(tmp_path: Path) -> None:
+    summary = pd.DataFrame([
+        {
+            "algorithm_name": "baseline_bias",
+            "rmse": 0.91,
+            "ndcg_at_10": 0.25,
+            "ild": 0.40,
+            "catalog_coverage": 0.15,
+            "avg_latency_ms": 1.2,
+        },
+        {
+            "algorithm_name": "funk_svd",
+            "rmse": 0.86,
+            "ndcg_at_10": 0.31,
+            "ild": 0.48,
+            "catalog_coverage": 0.22,
+            "avg_latency_ms": 1.5,
+        },
+        {
+            "algorithm_name": "switching_hybrid_mmr",
+            "rmse": 0.87,
+            "ndcg_at_10": 0.33,
+            "ild": 0.64,
+            "catalog_coverage": 0.38,
+            "avg_latency_ms": 2.4,
+        },
+    ])
+    paths = export_report_artifacts(summary, out_dir=tmp_path, run_tag="test_run")
+    assert paths["csv"].exists()
+    assert paths["md"].exists()
+    assert paths["rmse_png"].exists() and paths["rmse_png"].name == "rmse_comparison.png"
+    assert paths["pareto_png"].exists() and paths["pareto_png"].name == "ndcg_vs_ild_pareto.png"
+    assert paths["rmse_png"].read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert paths["pareto_png"].read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_export_report_artifacts_handles_cold_warm_nan_ci_and_prefix(tmp_path: Path) -> None:
+    summary = pd.DataFrame([
+        {
+            "algorithm_name": "baseline_bias",
+            "rmse": 0.92,
+            "rmse_ci_low": float("nan"),
+            "rmse_ci_high": float("nan"),
+            "ndcg_at_10": 0.22,
+            "intra_list_diversity": 0.39,
+            "catalog_coverage": 0.14,
+            "rmse_p_value": 1.0,
+            "ndcg_p_value": 1.0,
+            "avg_latency_ms": 0.9,
+        },
+        {
+            "algorithm_name": "funk_svd",
+            "rmse": 0.85,
+            "rmse_ci_low": 0.83,
+            "rmse_ci_high": 0.87,
+            "ndcg_at_10": 0.30,
+            "intra_list_diversity": 0.49,
+            "catalog_coverage": 0.25,
+            "rmse_p_value": 0.0004,
+            "ndcg_p_value": 0.0012,
+            "avg_latency_ms": 1.4,
+        },
+    ])
+    cohort_df = pd.DataFrame([
+        {"algorithm_name": "baseline_bias", "cohort": "cold", "ndcg_at_10": 0.12, "recall_at_10": 0.15, "rmse": 0.98, "n_users": 20, "cohort_source": "prefix_masked_5"},
+        {"algorithm_name": "baseline_bias", "cohort": "warm", "ndcg_at_10": 0.24, "recall_at_10": 0.28, "rmse": 0.91, "n_users": 50, "cohort_source": "prefix_masked_5"},
+        {"algorithm_name": "funk_svd", "cohort": "cold", "ndcg_at_10": 0.18, "recall_at_10": 0.21, "rmse": 0.94, "n_users": 20, "cohort_source": "prefix_masked_5"},
+        {"algorithm_name": "funk_svd", "cohort": "warm", "ndcg_at_10": 0.32, "recall_at_10": 0.36, "rmse": 0.84, "n_users": 50, "cohort_source": "prefix_masked_5"},
+    ])
+    paths = export_report_artifacts(
+        summary,
+        out_dir=tmp_path,
+        run_tag="kfold_run",
+        cohort_summary_df=cohort_df,
+        prefix_charts=True,
+    )
+    assert paths["cold_warm_png"].exists()
+    assert paths["cold_warm_png"].name == "kfold_run_cold_vs_warm_ndcg.png"
+    md_text = paths["md"].read_text(encoding="utf-8")
+    assert "0.8500" in md_text
+    assert "kfold_run_rmse_comparison.png" in md_text

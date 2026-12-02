@@ -13,6 +13,9 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from tabulate import tabulate
 
 from recsys.config import RecSysConfig, load_config
 from recsys.db.loader import DatasetBundle, filter_real_records
@@ -1204,7 +1207,22 @@ def run_offline_evaluation(
     report_paths: dict[str, Path] = {}
     if export_reports:
         target_dir = output_dir if output_dir is not None else resolved_cfg.reports_dir
-        _ = (target_dir, prefix_charts)
+        report_paths = export_report_artifacts(
+            summary_df,
+            out_dir=target_dir,
+            run_tag=resolved_run_name,
+            all_k_df=all_k_df,
+            cohort_summary_df=cohort_summary_df,
+            metadata={
+                "protocol": protocol,
+                "experiment_type": experiment_type,
+                "git_commit": git_commit or "unavailable",
+                "seed": effective_seed,
+                "cohort_source": cohort_source,
+                "run_id": run_id or "offline",
+            },
+            prefix_charts=prefix_charts,
+        )
 
     return {
         "run_id": run_id,
@@ -1224,12 +1242,414 @@ def run_offline_evaluation(
     }
 
 
+def _resolve_ild_col(df: pd.DataFrame) -> str | None:
+    if "intra_list_diversity" in df.columns:
+        return "intra_list_diversity"
+    if "ild" in df.columns:
+        return "ild"
+    return None
+
+
+def _resolve_ndcg_col(df: pd.DataFrame) -> str | None:
+    if "ndcg_at_10" in df.columns:
+        return "ndcg_at_10"
+    for col in df.columns:
+        if str(col).startswith("ndcg_at_"):
+            return str(col)
+    return None
+
+
+def _is_finite_number(val: Any) -> bool:
+    if val is None or val is pd.NA:
+        return False
+    try:
+        return math.isfinite(float(val))
+    except (TypeError, ValueError):
+        return False
+
+
+def _save_figure(fig: Figure, path: Path) -> Path:
+    FigureCanvasAgg(fig)
+    fig.savefig(path, dpi=160, bbox_inches="tight")
+    return path
+
+
+def _plot_rmse_comparison(summary_df: pd.DataFrame, out_path: Path) -> Path:
+    fig = Figure(figsize=(9.5, 5.2))
+    ax = fig.add_subplot(111)
+
+    if summary_df.empty or "rmse" not in summary_df.columns:
+        ax.set_title("RMSE Comparison (No Data)")
+        return _save_figure(fig, out_path)
+
+    valid = summary_df.loc[summary_df["rmse"].map(_is_finite_number)].copy()
+    if valid.empty:
+        ax.set_title("RMSE Comparison (No Finite RMSE Values)")
+        return _save_figure(fig, out_path)
+
+    valid["rmse"] = valid["rmse"].astype(float)
+    valid = valid.sort_values(by=["rmse", "algorithm_name"], ascending=[True, True]).reset_index(drop=True)
+
+    algos = [str(a) for a in valid["algorithm_name"].tolist()]
+    rmses = valid["rmse"].to_numpy(dtype=float)
+    x_pos = np.arange(len(algos))
+
+    colors = [
+        "#2563eb" if "hybrid" in a else ("#64748b" if a in ("global_mean", "baseline_bias") else "#0ea5e9")
+        for a in algos
+    ]
+    ax.bar(x_pos, rmses, color=colors, edgecolor="#0f172a", linewidth=0.6, alpha=0.9)
+
+    if "rmse_ci_low" in valid.columns and "rmse_ci_high" in valid.columns:
+        err_x: list[float] = []
+        err_y: list[float] = []
+        err_low: list[float] = []
+        err_high: list[float] = []
+        for idx, row in valid.iterrows():
+            val = float(row["rmse"])
+            lo = row["rmse_ci_low"]
+            hi = row["rmse_ci_high"]
+            if _is_finite_number(lo) and _is_finite_number(hi):
+                lo_f = float(lo)
+                hi_f = float(hi)
+                if lo_f <= val <= hi_f:
+                    err_x.append(float(idx))
+                    err_y.append(val)
+                    err_low.append(max(0.0, val - lo_f))
+                    err_high.append(max(0.0, hi_f - val))
+        if err_x:
+            ax.errorbar(
+                err_x,
+                err_y,
+                yerr=[err_low, err_high],
+                fmt="none",
+                ecolor="#0f172a",
+                elinewidth=1.2,
+                capsize=4,
+                zorder=5,
+            )
+
+    baseline_rows = valid.loc[valid["algorithm_name"] == "baseline_bias", "rmse"]
+    if not baseline_rows.empty:
+        base_rmse = float(baseline_rows.iloc[0])
+        ax.axhline(
+            base_rmse,
+            color="#dc2626",
+            linestyle="--",
+            linewidth=1.3,
+            label=f"baseline_bias ({base_rmse:.4f})",
+        )
+        ax.legend(loc="upper right", frameon=True)
+
+    top_val = float(np.max(rmses))
+    ax.set_ylim(0.0, max(1.0, top_val * 1.18))
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels(algos, rotation=30, ha="right", fontsize=9)
+    ax.set_ylabel("RMSE (lower is better)")
+    ax.set_title("Rating Prediction RMSE Comparison (95% CI)")
+    ax.grid(axis="y", linestyle=":", alpha=0.5)
+
+    for idx, val in enumerate(rmses):
+        ax.text(idx, val + top_val * 0.02, f"{val:.4f}", ha="center", va="bottom", fontsize=8)
+
+    fig.tight_layout()
+    return _save_figure(fig, out_path)
+
+
+def _plot_ndcg_vs_ild_pareto(summary_df: pd.DataFrame, out_path: Path) -> Path:
+    fig = Figure(figsize=(8.8, 5.4))
+    ax = fig.add_subplot(111)
+
+    ndcg_col = _resolve_ndcg_col(summary_df)
+    ild_col = _resolve_ild_col(summary_df)
+    if summary_df.empty or ndcg_col is None or ild_col is None:
+        ax.set_title("nDCG vs Intra-List Diversity Pareto (No Data)")
+        return _save_figure(fig, out_path)
+
+    valid = summary_df.loc[
+        summary_df[ndcg_col].map(_is_finite_number) & summary_df[ild_col].map(_is_finite_number)
+    ].copy()
+    if valid.empty:
+        ax.set_title("nDCG vs Intra-List Diversity Pareto (No Finite Data)")
+        return _save_figure(fig, out_path)
+
+    valid[ndcg_col] = valid[ndcg_col].astype(float)
+    valid[ild_col] = valid[ild_col].astype(float)
+
+    if "catalog_coverage" in valid.columns:
+        covs = valid["catalog_coverage"].map(
+            lambda v: float(v) if _is_finite_number(v) else 0.15
+        )
+        sizes = np.clip(covs.to_numpy(dtype=float), 0.05, 1.0) * 650.0 + 70.0
+    else:
+        sizes = np.full(len(valid), 140.0)
+
+    xs = valid[ild_col].to_numpy(dtype=float)
+    ys = valid[ndcg_col].to_numpy(dtype=float)
+    algos = [str(a) for a in valid["algorithm_name"].tolist()]
+
+    ax.scatter(
+        xs,
+        ys,
+        s=sizes,
+        c=["#16a34a" if "mmr" in a else "#2563eb" for a in algos],
+        alpha=0.82,
+        edgecolors="#0f172a",
+        linewidth=0.8,
+        zorder=4,
+    )
+
+    for x_val, y_val, algo in zip(xs, ys, algos):
+        ax.annotate(
+            algo,
+            (x_val, y_val),
+            textcoords="offset points",
+            xytext=(6, 4),
+            fontsize=8.5,
+        )
+
+    # Non-dominated Pareto frontier maximizing both ILD (x) and nDCG (y)
+    points = sorted(zip(xs.tolist(), ys.tolist()), key=lambda pt: (-pt[0], -pt[1]))
+    frontier: list[tuple[float, float]] = []
+    best_y = -math.inf
+    for x_val, y_val in points:
+        if y_val >= best_y - 1e-12:
+            frontier.append((x_val, y_val))
+            best_y = max(best_y, y_val)
+    frontier.sort(key=lambda pt: pt[0])
+    if len(frontier) >= 2:
+        fx = [pt[0] for pt in frontier]
+        fy = [pt[1] for pt in frontier]
+        ax.plot(fx, fy, linestyle="--", color="#dc2626", linewidth=1.3, label="Pareto frontier", zorder=3)
+        ax.legend(loc="lower left", frameon=True)
+
+    ax.set_xlim(0.0, max(0.1, float(np.max(xs)) * 1.15))
+    ax.set_ylim(0.0, max(0.1, float(np.max(ys)) * 1.18))
+    ax.set_xlabel(f"{ild_col} (Intra-List Diversity)")
+    ax.set_ylabel(ndcg_col)
+    ax.set_title(f"{ndcg_col} vs. Intra-List Diversity (size = catalog_coverage)")
+    ax.grid(True, linestyle=":", alpha=0.5)
+
+    fig.tight_layout()
+    return _save_figure(fig, out_path)
+
+
+def _plot_cold_vs_warm_ndcg(
+    summary_df: pd.DataFrame,
+    cohort_summary_df: pd.DataFrame | None,
+    out_path: Path,
+) -> Path:
+    fig = Figure(figsize=(9.5, 5.2))
+    ax = fig.add_subplot(111)
+
+    algos: list[str] = []
+    cold_vals: list[float] = []
+    warm_vals: list[float] = []
+    cohort_source = "unknown"
+    ndcg_label = "ndcg_at_10"
+
+    if cohort_summary_df is not None and not cohort_summary_df.empty:
+        c_ndcg_col = _resolve_ndcg_col(cohort_summary_df) or "ndcg_at_10"
+        ndcg_label = c_ndcg_col
+        if "cohort_source" in cohort_summary_df.columns and not cohort_summary_df["cohort_source"].dropna().empty:
+            cohort_source = str(cohort_summary_df["cohort_source"].dropna().iloc[0])
+
+        cold_map: dict[str, float] = {}
+        warm_map: dict[str, float] = {}
+        order: list[str] = []
+        for _, row in cohort_summary_df.iterrows():
+            algo = str(row["algorithm_name"])
+            if algo not in order:
+                order.append(algo)
+            val = row.get(c_ndcg_col)
+            fval = float(val) if _is_finite_number(val) else 0.0
+            if str(row["cohort"]) == "cold":
+                cold_map[algo] = fval
+            elif str(row["cohort"]) == "warm":
+                warm_map[algo] = fval
+        for algo in order:
+            algos.append(algo)
+            cold_vals.append(cold_map.get(algo, 0.0))
+            warm_vals.append(warm_map.get(algo, 0.0))
+    else:
+        ndcg_col = _resolve_ndcg_col(summary_df) or "ndcg_at_10"
+        ndcg_label = ndcg_col
+        cold_col = f"cold_{ndcg_col}"
+        warm_col = f"warm_{ndcg_col}"
+        if cold_col in summary_df.columns and warm_col in summary_df.columns:
+            for _, row in summary_df.iterrows():
+                c_val = row.get(cold_col)
+                w_val = row.get(warm_col)
+                if _is_finite_number(c_val) or _is_finite_number(w_val):
+                    algos.append(str(row["algorithm_name"]))
+                    cold_vals.append(float(c_val) if _is_finite_number(c_val) else 0.0)
+                    warm_vals.append(float(w_val) if _is_finite_number(w_val) else 0.0)
+
+    if not algos:
+        ax.set_title("Cold vs Warm nDCG (No Data)")
+        return _save_figure(fig, out_path)
+
+    x_pos = np.arange(len(algos))
+    width = 0.36
+    ax.bar(x_pos - width / 2, cold_vals, width=width, label="Cold (<8 train ratings)", color="#f59e0b", edgecolor="#0f172a", linewidth=0.6)
+    ax.bar(x_pos + width / 2, warm_vals, width=width, label="Warm (>=8 train ratings)", color="#2563eb", edgecolor="#0f172a", linewidth=0.6)
+
+    top_val = max([0.1, *cold_vals, *warm_vals])
+    ax.set_ylim(0.0, top_val * 1.2)
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels(algos, rotation=30, ha="right", fontsize=9)
+    ax.set_ylabel(ndcg_label)
+    ax.set_title(f"Cold-Start vs. Warm Cohort {ndcg_label} (source: {cohort_source})")
+    ax.legend(loc="upper left", frameon=True)
+    ax.grid(axis="y", linestyle=":", alpha=0.5)
+
+    fig.tight_layout()
+    return _save_figure(fig, out_path)
+
+
+def _format_df_for_markdown(df: pd.DataFrame) -> pd.DataFrame:
+    formatted = df.copy()
+    for col in formatted.columns:
+        if pd.api.types.is_integer_dtype(formatted[col]):
+            formatted[col] = formatted[col].map(
+                lambda v: str(int(v)) if pd.notna(v) else "-"
+            )
+        elif pd.api.types.is_numeric_dtype(formatted[col]) or col in {
+            "rmse",
+            "rmse_ci_low",
+            "rmse_ci_high",
+            "mae",
+            "nmae",
+            "mrr",
+            "catalog_coverage",
+            "intra_list_diversity",
+            "novelty",
+            "serendipity",
+            "long_tail_share",
+            "avg_latency_ms",
+            "rmse_p_value",
+            "ndcg_p_value",
+        }:
+            formatted[col] = formatted[col].map(
+                lambda v: f"{float(v):.4f}" if _is_finite_number(v) else "-"
+            )
+    return formatted
+
+
+def export_report_artifacts(
+    summary_df: pd.DataFrame,
+    *,
+    out_dir: Path,
+    run_tag: str,
+    all_k_df: pd.DataFrame | None = None,
+    cohort_summary_df: pd.DataFrame | None = None,
+    metadata: Mapping[str, Any] | None = None,
+    prefix_charts: bool = False,
+) -> dict[str, Path]:
+    """Export CSV, 4-decimal Markdown summary, and headless PNG charts into `out_dir`."""
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_tag = str(run_tag).strip() or "eval_run"
+
+    def _chart_name(base_name: str) -> str:
+        return f"{safe_tag}_{base_name}" if prefix_charts else base_name
+
+    paths: dict[str, Path] = {}
+
+    csv_path = target_dir / f"{safe_tag}_summary.csv"
+    summary_df.to_csv(csv_path, index=False)
+    paths["csv"] = csv_path
+
+    if all_k_df is not None and not all_k_df.empty:
+        all_k_csv_path = target_dir / f"{safe_tag}_all_k.csv"
+        all_k_df.to_csv(all_k_csv_path, index=False)
+        paths["all_k_csv"] = all_k_csv_path
+
+    rmse_png = _plot_rmse_comparison(summary_df, target_dir / _chart_name("rmse_comparison.png"))
+    paths["rmse_png"] = rmse_png
+
+    pareto_png = _plot_ndcg_vs_ild_pareto(
+        summary_df, target_dir / _chart_name("ndcg_vs_ild_pareto.png")
+    )
+    paths["pareto_png"] = pareto_png
+
+    ndcg_col = _resolve_ndcg_col(summary_df) or "ndcg_at_10"
+    has_summary_cohorts = (
+        f"cold_{ndcg_col}" in summary_df.columns
+        and f"warm_{ndcg_col}" in summary_df.columns
+        and (
+            summary_df[f"cold_{ndcg_col}"].map(_is_finite_number).any()
+            or summary_df[f"warm_{ndcg_col}"].map(_is_finite_number).any()
+        )
+    )
+    if (cohort_summary_df is not None and not cohort_summary_df.empty) or has_summary_cohorts:
+        cold_warm_png = _plot_cold_vs_warm_ndcg(
+            summary_df,
+            cohort_summary_df,
+            target_dir / _chart_name("cold_vs_warm_ndcg.png"),
+        )
+        paths["cold_warm_png"] = cold_warm_png
+
+    md_lines: list[str] = [f"# Offline Evaluation Report — `{safe_tag}`", ""]
+    if metadata:
+        md_lines.append("## Run Metadata")
+        for key, value in metadata.items():
+            md_lines.append(f"- **{key}**: `{value}`")
+        md_lines.append("")
+
+    md_lines.append("## Summary Metrics (4-decimal academic precision, vs `baseline_bias`)")
+    md_lines.append("")
+    if summary_df.empty:
+        md_lines.append("_No summary rows generated._")
+    else:
+        md_lines.append(
+            tabulate(
+                _format_df_for_markdown(summary_df),
+                headers="keys",
+                tablefmt="github",
+                disable_numparse=True,
+                showindex=False,
+            )
+        )
+    md_lines.append("")
+
+    if cohort_summary_df is not None and not cohort_summary_df.empty:
+        md_lines.append("## Cold-Start vs. Warm Cohort Breakdown (H2)")
+        md_lines.append("")
+        md_lines.append(
+            tabulate(
+                _format_df_for_markdown(cohort_summary_df),
+                headers="keys",
+                tablefmt="github",
+                disable_numparse=True,
+                showindex=False,
+            )
+        )
+        md_lines.append("")
+
+    md_lines.append("## Visual Comparisons")
+    md_lines.append("")
+    md_lines.append(f"![RMSE Comparison]({rmse_png.name})")
+    md_lines.append(f"![nDCG vs ILD Pareto]({pareto_png.name})")
+    if "cold_warm_png" in paths:
+        md_lines.append(f"![Cold vs Warm nDCG]({paths['cold_warm_png'].name})")
+    md_lines.append("")
+
+    md_path = target_dir / f"{safe_tag}_summary.md"
+    md_path.write_text("\n".join(md_lines), encoding="utf-8")
+    paths["md"] = md_path
+
+    return paths
+
+
 __all__ = [
     "DEFAULT_EVAL_ALGORITHMS",
     "PROTOCOL_TO_EXPERIMENT_TYPE",
     "MetricRecord",
     "build_popularity_rankings",
     "create_experiment_run",
+    "export_report_artifacts",
     "fail_experiment_run",
     "filter_aux_tables_by_cutoff",
     "finalize_experiment_run",
