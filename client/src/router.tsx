@@ -7,9 +7,9 @@ import {
   useRouterState,
 } from '@tanstack/react-router';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { LeftSidebar } from './components/LeftSidebar';
+import { CinemaTopNav } from './components/CinemaTopNav';
+import { MobileTabBar } from './components/MobileTabBar';
 import { OnboardingModal } from './components/OnboardingModal';
-import { TelemetryHeader } from './components/TelemetryHeader';
 import { VidLinkPlayerModal } from './components/VidLinkPlayerModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { useVodShell, VodShellProvider } from './context/VodShellContext';
@@ -72,9 +72,8 @@ const ShellFrame: React.FC = () => {
     navigateToCategory,
     feed,
     toast,
-    sidebarExpanded,
-    setSidebarExpanded,
     selectedDevice,
+    setSelectedDevice,
     playerState,
     closePlayer,
     handleProgressSync,
@@ -90,22 +89,23 @@ const ShellFrame: React.FC = () => {
         (feed?.engineStats.userRatingsCount ?? 0) < 5));
 
   return (
-    <div className="min-h-[100dvh] flex flex-col bg-gradient-to-b from-[#0F1429] via-[#101831] to-[#131A35] text-white">
-      <TelemetryHeader
-        dimBrand={sidebarExpanded}
-        storageMode={feed?.storageMode ?? 'memory-fallback'}
-      />
-
-      <LeftSidebar
+    <div className="min-h-[100dvh] flex flex-col bg-[#070709] text-[#F4F1EA]">
+      <CinemaTopNav
         activeCategory={activeCategory}
-        expanded={sidebarExpanded}
-        onExpandChange={setSidebarExpanded}
+        selectedDevice={selectedDevice}
         onSelectCategory={navigateToCategory}
+        onSelectDevice={setSelectedDevice}
+        shortcutsDisabled={Boolean(playerState) || showOnboarding}
       />
 
-      <main className="flex-1 relative pb-10">
+      <main className="flex-1 relative pb-20 md:pb-12">
         <Outlet />
       </main>
+
+      <MobileTabBar
+        activeCategory={activeCategory}
+        onSelectCategory={navigateToCategory}
+      />
 
       {showOnboarding && (
         <OnboardingModal
@@ -134,7 +134,7 @@ const ShellFrame: React.FC = () => {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.96 }}
             transition={{ duration: 0.2, ease: 'easeOut' }}
-            className="fixed bottom-6 right-6 z-50 px-4 py-2.5 bg-[#060914] border border-[#F0EA75] text-[#F0EA75] text-[11px] font-bold uppercase tracking-[0.1em] rounded-[3px] shadow-2xl"
+            className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-[10px] border border-white/15 bg-[#0D0E12]/95 backdrop-blur-md text-[#F4F1EA] text-[13px] font-medium shadow-[0_20px_40px_-12px_rgba(0,0,0,0.85)]"
           >
             {toast}
           </motion.div>

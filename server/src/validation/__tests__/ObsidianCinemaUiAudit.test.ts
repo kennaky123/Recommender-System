@@ -349,3 +349,40 @@ test('Stage 0 (Task 2.2): SpaceXWordmark, CinemaTopNav, and MobileTabBar follow 
   assert.match(mobileBarSrc, /Của tôi/);
   assert.match(mobileBarSrc, /activeCategory\s*===\s*'films'\s*\|\|\s*activeCategory\s*===\s*'shows'/);
 });
+
+
+test('Stage 0 (Task 2.3): router mounts CinemaTopNav & MobileTabBar on #070709 canvas and preserves all 11 routes', () => {
+  const routerSrc = fs.readFileSync(path.join(CLIENT_SRC, 'router.tsx'), 'utf-8');
+
+  assert.match(routerSrc, /CinemaTopNav/);
+  assert.match(routerSrc, /MobileTabBar/);
+  assert.match(routerSrc, /onSelectDevice=\{setSelectedDevice\}/);
+  assert.match(routerSrc, /shortcutsDisabled=\{Boolean\(playerState\)\s*\|\|\s*showOnboarding\}/);
+  assert.match(routerSrc, /bg-\[#070709\]/);
+  assert.match(routerSrc, /text-\[#F4F1EA\]/);
+  assert.match(routerSrc, /pb-20 md:pb-12/);
+  assert.match(routerSrc, /bottom-20 md:bottom-6/);
+  assert.match(routerSrc, /OnboardingModal/);
+  assert.match(routerSrc, /VidLinkPlayerModal/);
+
+  assert.doesNotMatch(
+    routerSrc,
+    /LeftSidebar|TelemetryHeader|#0F1429|#101831|#131A35|#060914|#F0EA75|CLAUDE PATTERSON|claude-patterson\.jpg/i
+  );
+
+  for (const routePath of [
+    "'/'",
+    "'/discover'",
+    "'/my-list'",
+    "'/movie/$movieId'",
+    "'/films'",
+    "'/shows'",
+    "'/series/$movieId'",
+    "'/search'",
+    "'/settings'",
+    "'/login'",
+    "'/register'",
+  ]) {
+    assert.ok(routerSrc.includes(routePath), `Missing route ${routePath} in router.tsx`);
+  }
+});

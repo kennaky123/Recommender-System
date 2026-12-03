@@ -84,15 +84,16 @@ test('client router does not hardcode CLAUDE PATTERSON or claude-patterson avata
   assert.doesNotMatch(routerSource, /avatarUrl="\/backdrops\/claude-patterson\.jpg"/);
 });
 
-test('LeftSidebar renders GUEST PASSENGER / GUEST MODE cleanly without claude-patterson fallback', () => {
-  const sidebarSource = fs.readFileSync(
-    path.resolve(__dirname, '../../../../client/src/components/LeftSidebar.tsx'),
+test('CinemaTopNav renders Guest mode cleanly with Khách / Đăng nhập and without CLAUDE PATTERSON fallback', () => {
+  const topNavSource = fs.readFileSync(
+    path.resolve(__dirname, '../../../../client/src/components/CinemaTopNav.tsx'),
     'utf-8'
   );
-  assert.match(sidebarSource, /'GUEST PASSENGER'/);
-  assert.match(sidebarSource, /'GUEST MODE'/);
-  assert.doesNotMatch(sidebarSource, /'DEMO PROFILE'/);
-  assert.doesNotMatch(sidebarSource, /\/backdrops\/claude-patterson\.jpg/);
+  assert.match(topNavSource, /'Khách'|>Khách</);
+  assert.match(topNavSource, /Đăng nhập/);
+  assert.doesNotMatch(topNavSource, /'DEMO PROFILE'/);
+  assert.doesNotMatch(topNavSource, /CLAUDE PATTERSON/);
+  assert.doesNotMatch(topNavSource, /\/backdrops\/claude-patterson\.jpg/);
 });
 
 test('SettingsPanel and useUserProfileQuery gate profile fetch on auth and avoid CLAUDE PATTERSON fallback', () => {
