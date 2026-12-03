@@ -294,3 +294,58 @@ test('Stage 0 (Task 2.1): keyboardShortcuts guards editable targets/modifiers an
   const shellCtxSrc = fs.readFileSync(path.join(CLIENT_SRC, 'context/VodShellContext.tsx'), 'utf-8');
   assert.doesNotMatch(shellCtxSrc, /useDpadNavigation\s*\(\{[\s\S]*?onExpandSidebar/);
 });
+
+
+test('Stage 0 (Task 2.2): SpaceXWordmark, CinemaTopNav, and MobileTabBar follow Obsidian Cinema spec and Guest safety', () => {
+  const wordmarkSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/SpaceXWordmark.tsx'), 'utf-8');
+  const topNavSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CinemaTopNav.tsx'), 'utf-8');
+  const mobileBarSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/MobileTabBar.tsx'), 'utf-8');
+
+  const forbiddenLegacy =
+    /#0F1429|#101831|#131A35|#060914|#373B47|#87899D|#F0EA75|CLAUDE PATTERSON|claude-patterson\.jpg|DB:\s*POSTGRES|PGSQL|ACTIVE PHASE|ARRIVAL TIME|DEMO PROFILE|MOOD AI/i;
+
+  for (const [name, src] of [
+    ['SpaceXWordmark.tsx', wordmarkSrc],
+    ['CinemaTopNav.tsx', topNavSrc],
+    ['MobileTabBar.tsx', mobileBarSrc],
+  ] as const) {
+    assert.doesNotMatch(src, forbiddenLegacy, `Legacy shell token or leak in ${name}`);
+  }
+
+  assert.match(wordmarkSrc, /viewBox="0 0 220 28"/);
+  assert.match(wordmarkSrc, /#F4F1EA/);
+  assert.match(wordmarkSrc, /showCinemaTag/);
+  assert.match(wordmarkSrc, /CINEMA/);
+
+  assert.match(topNavSrc, /scrollY\s*>=\s*24/);
+  assert.match(topNavSrc, /backdrop-blur-\[18px\]/);
+  assert.match(topNavSrc, /Trang chủ/);
+  assert.match(topNavSrc, /Khám phá/);
+  assert.match(topNavSrc, /Phim lẻ/);
+  assert.match(topNavSrc, /Phim bộ/);
+  assert.match(topNavSrc, /Danh sách/);
+  assert.match(topNavSrc, /Tìm phim/);
+  assert.match(topNavSrc, /⌘K/);
+  assert.match(topNavSrc, /isSearchShortcutEvent/);
+  assert.match(topNavSrc, /shortcutsDisabled/);
+  assert.match(topNavSrc, /DEVICE_SHORT_LABELS/);
+  assert.match(topNavSrc, /CABIN DISPLAY 8K/);
+  assert.match(topNavSrc, /CREW TABLET/);
+  assert.match(topNavSrc, /SPACE-X VR HEADSET/);
+  assert.match(topNavSrc, /Cài đặt phát & Hồ sơ/);
+  assert.match(topNavSrc, /Danh sách của tôi/);
+  assert.match(topNavSrc, /Đăng xuất/);
+  assert.match(topNavSrc, /Khách/);
+  assert.match(topNavSrc, /Đăng nhập/);
+
+  // Review Focus #4: MobileTabBar covers both films and shows under 'Phim' tab
+  assert.match(mobileBarSrc, /md:hidden/);
+  assert.match(mobileBarSrc, /h-\[60px\]/);
+  assert.match(mobileBarSrc, /env\(safe-area-inset-bottom\)/);
+  assert.match(mobileBarSrc, /Trang chủ/);
+  assert.match(mobileBarSrc, /Khám phá/);
+  assert.match(mobileBarSrc, /Phim/);
+  assert.match(mobileBarSrc, /Tìm kiếm/);
+  assert.match(mobileBarSrc, /Của tôi/);
+  assert.match(mobileBarSrc, /activeCategory\s*===\s*'films'\s*\|\|\s*activeCategory\s*===\s*'shows'/);
+});
