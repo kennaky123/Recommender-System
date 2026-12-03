@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const CLIENT_ROOT = path.resolve(__dirname, '../../../../client');
 const CLIENT_SRC = path.join(CLIENT_ROOT, 'src');
@@ -47,4 +48,117 @@ test('Stage 0 (Task 1.1): index.html and index.css enforce Obsidian Cinema token
     css,
     /#0F1429|#101831|#131A35|#0B1023|#F0EA75|spacex-backlit-btn|spacex-card-focused|mobile-tab-glow|D-DIN|Barlow/i
   );
+});
+
+test('Stage 0 (Task 1.2): cinemaFormat formats natural metadata, short device labels, and single-shot image fallback', async () => {
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/cinemaFormat.ts')).href;
+  const fmt = (await import(modUrl)) as {
+    CINEMA_FALLBACK_IMAGE: string;
+    MOOD_VI_LABELS: Record<string, string>;
+    DEVICE_SHORT_LABELS: Record<string, string>;
+    resolveCinemaImage: (url?: string | null, fallbackSrc?: string) => string;
+    formatMovieMetaParts: (m: {
+      year: number;
+      runtimeMinutes: number;
+      genres: string[];
+      resolution: string;
+      communityRating: number;
+      ratingCount: number;
+    }) => string[];
+    formatCompactMeta: (m: { year: number; runtimeMinutes: number; genres: string[] }) => string;
+    applyImageFallbackOnce: (
+      img: { src: string; dataset: Record<string, string | undefined> },
+      fallbackSrc?: string
+    ) => void;
+  };
+
+  assert.equal(fmt.CINEMA_FALLBACK_IMAGE, '/backdrops/interstellar.jpg');
+
+  assert.deepEqual(fmt.MOOD_VI_LABELS, {
+    all: 'Tất cả',
+    intense: 'Căng thẳng',
+    dramatic: 'Chiều sâu',
+    'mind-bending': 'Xoắn não',
+    epic: 'Hoành tráng',
+    fun: 'Vui tươi',
+    calm: 'Thư giãn',
+  });
+
+  assert.deepEqual(fmt.DEVICE_SHORT_LABELS, {
+    'CABIN DISPLAY 8K': '8K Cabin',
+    'CREW TABLET': 'Tablet',
+    'SPACE-X VR HEADSET': 'VR',
+  });
+
+  assert.deepEqual(
+    fmt.formatMovieMetaParts({
+      year: 2024,
+      runtimeMinutes: 166,
+      genres: ['Sci-Fi', 'Adventure', 'Drama'],
+      resolution: '8K',
+      communityRating: 4.72,
+      ratingCount: 120,
+    }),
+    ['2024', '166 phút', 'Sci-Fi, Adventure', '8K', '★ 4.7']
+  );
+
+  // Review Focus #2: omit missing/zero metadata cleanly
+  assert.deepEqual(
+    fmt.formatMovieMetaParts({
+      year: 0,
+      runtimeMinutes: 0,
+      genres: [],
+      resolution: '',
+      communityRating: 0,
+      ratingCount: 0,
+    }),
+    []
+  );
+  assert.deepEqual(
+    fmt.formatMovieMetaParts({
+      year: 2021,
+      runtimeMinutes: 104,
+      genres: ['Drama'],
+      resolution: '4K',
+      communityRating: 4.5,
+      ratingCount: 0,
+    }),
+    ['2021', '104 phút', 'Drama', '4K']
+  );
+
+  assert.equal(
+    fmt.formatCompactMeta({ year: 2023, runtimeMinutes: 112, genres: ['Sci-Fi'] }),
+    '2023 · 112m'
+  );
+  assert.equal(
+    fmt.formatCompactMeta({ year: 2023, runtimeMinutes: 0, genres: [] }),
+    '2023'
+  );
+  assert.equal(
+    fmt.formatCompactMeta({ year: 0, runtimeMinutes: 95, genres: [] }),
+    '95m'
+  );
+  assert.equal(
+    fmt.formatCompactMeta({ year: 0, runtimeMinutes: 0, genres: [] }),
+    ''
+  );
+
+  // Review Focus #1: resolveCinemaImage & single-shot applyImageFallbackOnce
+  assert.equal(fmt.resolveCinemaImage('   '), '/backdrops/interstellar.jpg');
+  assert.equal(fmt.resolveCinemaImage(null), '/backdrops/interstellar.jpg');
+  assert.equal(
+    fmt.resolveCinemaImage('https://img.test/poster.jpg'),
+    'https://img.test/poster.jpg'
+  );
+
+  const img = {
+    src: 'https://broken.test/404.jpg',
+    dataset: {} as Record<string, string | undefined>,
+  };
+  fmt.applyImageFallbackOnce(img);
+  assert.equal(img.src, '/backdrops/interstellar.jpg');
+  assert.equal(img.dataset.fallbackApplied, '1');
+  img.src = 'https://other.test/still-broken.jpg';
+  fmt.applyImageFallbackOnce(img);
+  assert.equal(img.src, 'https://other.test/still-broken.jpg');
 });
