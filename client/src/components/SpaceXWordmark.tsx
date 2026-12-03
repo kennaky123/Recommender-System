@@ -14,7 +14,7 @@ export const SpaceXWordmark: React.FC<SpaceXWordmarkProps> = ({
     <span className={cn('inline-flex items-baseline gap-2.5 select-none', className)}>
       <svg
         viewBox="0 0 220 28"
-        className="h-[13px] md:h-[15px] w-auto text-[#F4F1EA] fill-current shrink-0"
+        className="h-[11px] sm:h-[13px] md:h-[15px] w-auto text-[#F4F1EA] fill-current shrink-0"
         aria-label="SPACE-X"
       >
         <path d="M5 20.5h15.2c2.5 0 3.9-.9 3.9-2.4 0-1.4-1.2-2.2-3.9-2.4l-9-.6C6.4 14.8 4 12.9 4 9.7 4 6.2 7.2 4.5 12.7 4.5h14.7v3.3H12.9c-2.6 0-3.9.7-3.9 2.1 0 1.2 1.1 1.9 3.8 2.1l9.1.6c5 .4 7.3 2.2 7.3 5.5 0 3.7-3.1 5.7-8.7 5.7H5v-3.3z" />

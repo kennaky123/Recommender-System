@@ -107,3 +107,60 @@ export function computeNextDpadFocusIndex(
   }
   return { row: targetR, col: Math.min(rowLengths[targetR] - 1, c) };
 }
+
+export interface DpadKeyEventLike {
+  key: string;
+  defaultPrevented?: boolean;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  target: unknown;
+  activeElement?: unknown;
+  hasOpenMenu?: boolean;
+  hasOpenDialog?: boolean;
+  isPlayerOpen?: boolean;
+}
+
+const DPAD_ARROW_KEYS = new Set([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+]);
+
+export function shouldIgnoreDpadKeyEvent(event: DpadKeyEventLike): boolean {
+  if (event.defaultPrevented) {
+    return true;
+  }
+
+  if (
+    isEditableTarget(event.target) ||
+    isEditableTarget(event.activeElement)
+  ) {
+    return true;
+  }
+
+  if (DPAD_ARROW_KEYS.has(event.key)) {
+    if (event.metaKey || event.ctrlKey || event.altKey) {
+      return true;
+    }
+    return Boolean(
+      event.hasOpenMenu || event.hasOpenDialog || event.isPlayerOpen
+    );
+  }
+
+  if (event.key === 'Escape') {
+    if (event.metaKey || event.ctrlKey || event.altKey) {
+      return true;
+    }
+    if (event.hasOpenMenu) {
+      return true;
+    }
+    if (event.hasOpenDialog && !event.isPlayerOpen) {
+      return true;
+    }
+    return false;
+  }
+
+  return true;
+}

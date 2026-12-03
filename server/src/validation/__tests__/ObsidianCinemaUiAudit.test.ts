@@ -286,7 +286,7 @@ test('Stage 0 (Task 2.1): keyboardShortcuts guards editable targets/modifiers an
   assert.deepEqual(ks.computeNextDpadFocusIndex([4, 2, 5], 2, 4, 'up'), { row: 1, col: 1 });
 
   const dpadSrc = fs.readFileSync(path.join(CLIENT_SRC, 'hooks/useDpadNavigation.ts'), 'utf-8');
-  assert.match(dpadSrc, /isEditableTarget/);
+  assert.match(dpadSrc, /isEditableTarget|shouldIgnoreDpadKeyEvent/);
   assert.match(dpadSrc, /computeNextDpadFocusIndex/);
   assert.doesNotMatch(dpadSrc, /onExpandSidebar\s*\(\s*true\s*\)/);
   assert.doesNotMatch(dpadSrc, /else\s+if\s*\(\s*sidebarExpanded\s*\)/);
@@ -385,4 +385,49 @@ test('Stage 0 (Task 2.3): router mounts CinemaTopNav & MobileTabBar on #070709 c
   ]) {
     assert.ok(routerSrc.includes(routePath), `Missing route ${routePath} in router.tsx`);
   }
+});
+
+
+test('Stage 0 (Final Fix Pass): shouldIgnoreDpadKeyEvent prevents menu/dialog collisions and CinemaTopNav Guest header fits 360-390px mobile', async () => {
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/keyboardShortcuts.ts')).href;
+  const ks = (await import(modUrl)) as {
+    shouldIgnoreDpadKeyEvent?: (event: {
+      key: string;
+      defaultPrevented?: boolean;
+      metaKey?: boolean;
+      ctrlKey?: boolean;
+      altKey?: boolean;
+      target: unknown;
+      activeElement?: unknown;
+      hasOpenMenu?: boolean;
+      hasOpenDialog?: boolean;
+      isPlayerOpen?: boolean;
+    }) => boolean;
+  };
+
+  assert.equal(typeof ks.shouldIgnoreDpadKeyEvent, 'function');
+  const ignore = ks.shouldIgnoreDpadKeyEvent!;
+
+  assert.equal(ignore({ key: 'Escape', defaultPrevented: true, target: { tagName: 'BODY' } }), true);
+  assert.equal(ignore({ key: 'Escape', hasOpenMenu: true, target: { tagName: 'BODY' } }), true);
+  assert.equal(ignore({ key: 'ArrowDown', hasOpenMenu: true, target: { tagName: 'BODY' } }), true);
+  assert.equal(ignore({ key: 'Escape', hasOpenDialog: true, isPlayerOpen: false, target: { tagName: 'BODY' } }), true);
+  assert.equal(ignore({ key: 'ArrowDown', hasOpenDialog: true, isPlayerOpen: false, target: { tagName: 'BODY' } }), true);
+  assert.equal(ignore({ key: 'ArrowLeft', isPlayerOpen: true, target: { tagName: 'BODY' } }), true);
+  assert.equal(ignore({ key: 'Escape', isPlayerOpen: true, target: { tagName: 'BODY' } }), false);
+  assert.equal(ignore({ key: 'ArrowLeft', altKey: true, target: { tagName: 'BODY' } }), true);
+  assert.equal(ignore({ key: 'ArrowLeft', target: { tagName: 'BODY' } }), false);
+  assert.equal(ignore({ key: 'Escape', target: { tagName: 'BODY' } }), false);
+
+  const dpadSrc = fs.readFileSync(path.join(CLIENT_SRC, 'hooks/useDpadNavigation.ts'), 'utf-8');
+  assert.match(dpadSrc, /shouldIgnoreDpadKeyEvent/);
+  assert.match(dpadSrc, /\[role="menu"\]\[data-state="open"\]/);
+  assert.match(dpadSrc, /\[role="dialog"\]\[data-state="open"\]/);
+
+  const wordmarkSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/SpaceXWordmark.tsx'), 'utf-8');
+  assert.match(wordmarkSrc, /h-\[11px\] sm:h-\[13px\] md:h-\[15px\]/);
+
+  const topNavSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CinemaTopNav.tsx'), 'utf-8');
+  assert.match(topNavSrc, /px-4 sm:px-\[clamp\(20px,4vw,56px\)\]/);
+  assert.match(topNavSrc, /hidden sm:inline text-\[#6A6D78\]/);
 });

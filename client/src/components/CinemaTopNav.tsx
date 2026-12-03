@@ -123,7 +123,7 @@ export const CinemaTopNav: React.FC<CinemaTopNavProps> = ({
           : 'bg-gradient-to-b from-[#070709]/80 to-transparent border-b border-transparent'
       )}
     >
-      <div className="h-full w-full px-[clamp(20px,4vw,56px)] flex items-center justify-between gap-4">
+      <div className="h-full w-full px-4 sm:px-[clamp(20px,4vw,56px)] flex items-center justify-between gap-2 sm:gap-4">
         <div className="flex items-center min-w-0">
           <Link
             to="/"
@@ -162,7 +162,7 @@ export const CinemaTopNav: React.FC<CinemaTopNavProps> = ({
           </nav>
         </div>
 
-        <div className="flex items-center gap-2.5 md:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 md:gap-3 shrink-0">
           <button
             type="button"
             onClick={() => onSelectCategory('search')}
@@ -181,13 +181,13 @@ export const CinemaTopNav: React.FC<CinemaTopNavProps> = ({
               <button
                 type="button"
                 aria-label="Chọn thiết bị phát"
-                className="inline-flex items-center gap-1.5 h-8 md:h-9 rounded-full border border-white/[0.08] bg-white/[0.04] hover:border-white/[0.22] hover:bg-white/[0.08] px-3 text-[12px] font-medium text-[#F4F1EA] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
+                className="inline-flex items-center gap-1.5 h-8 md:h-9 rounded-full border border-white/[0.08] bg-white/[0.04] hover:border-white/[0.22] hover:bg-white/[0.08] px-2.5 sm:px-3 text-[11px] sm:text-[12px] font-medium text-[#F4F1EA] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
               >
                 <ActiveDeviceIcon size={14} className="text-[#A3A6B1] shrink-0" />
                 <span className="whitespace-nowrap">
                   {DEVICE_SHORT_LABELS[selectedDevice]}
                 </span>
-                <ChevronDown size={13} className="text-[#6A6D78] shrink-0" />
+                <ChevronDown size={13} className="hidden sm:inline text-[#6A6D78] shrink-0" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-60">
@@ -268,7 +268,7 @@ export const CinemaTopNav: React.FC<CinemaTopNavProps> = ({
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -294,7 +294,7 @@ export const CinemaTopNav: React.FC<CinemaTopNavProps> = ({
 
               <Link
                 to="/login"
-                className="inline-flex items-center h-8 md:h-9 px-3.5 md:px-4 rounded-full bg-[#F4F1EA] text-[#070709] hover:bg-white text-[12px] md:text-[13px] font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
+                className="inline-flex items-center h-8 md:h-9 px-3 sm:px-3.5 md:px-4 rounded-full bg-[#F4F1EA] text-[#070709] hover:bg-white text-[12px] md:text-[13px] font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
               >
                 Đăng nhập
               </Link>

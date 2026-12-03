@@ -1,7 +1,7 @@
 import { useCallback, useEffect } from 'react';
 import {
   computeNextDpadFocusIndex,
-  isEditableTarget,
+  shouldIgnoreDpadKeyEvent,
 } from '../lib/keyboardShortcuts';
 import { NavCategory, RecommendedMovie } from '../types';
 import { VodRowConfig } from './useVodFeed';
@@ -95,18 +95,25 @@ export function useDpadNavigation({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const hasOpenMenu = Boolean(
+        document.querySelector('[role="menu"][data-state="open"]')
+      );
+      const hasOpenDialog = Boolean(
+        document.querySelector('[role="dialog"][data-state="open"]')
+      );
       if (
-        isEditableTarget(e.target) ||
-        isEditableTarget(document.activeElement)
-      ) {
-        return;
-      }
-      if (
-        (e.key === 'ArrowLeft' ||
-          e.key === 'ArrowRight' ||
-          e.key === 'ArrowUp' ||
-          e.key === 'ArrowDown') &&
-        (e.metaKey || e.ctrlKey || e.altKey)
+        shouldIgnoreDpadKeyEvent({
+          key: e.key,
+          defaultPrevented: e.defaultPrevented,
+          metaKey: e.metaKey,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          target: e.target,
+          activeElement: document.activeElement,
+          hasOpenMenu,
+          hasOpenDialog,
+          isPlayerOpen,
+        })
       ) {
         return;
       }
@@ -128,7 +135,7 @@ export function useDpadNavigation({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleDpadNavigate]);
+  }, [handleDpadNavigate, isPlayerOpen]);
 
   return { handleDpadNavigate };
 }
