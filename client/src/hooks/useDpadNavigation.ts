@@ -1,4 +1,8 @@
 import { useCallback, useEffect } from 'react';
+import {
+  computeNextDpadFocusIndex,
+  isEditableTarget,
+} from '../lib/keyboardShortcuts';
 import { NavCategory, RecommendedMovie } from '../types';
 import { VodRowConfig } from './useVodFeed';
 
@@ -8,11 +12,11 @@ interface UseDpadNavigationParams {
   activeCategory: NavCategory;
   activeRows: VodRowConfig[];
   focusedMovie: RecommendedMovie | null;
-  sidebarExpanded: boolean;
+  sidebarExpanded?: boolean;
   isPlayerOpen: boolean;
   isSeriesOpen: boolean;
   onFocusMovie: (movie: RecommendedMovie) => void;
-  onExpandSidebar: (expanded: boolean) => void;
+  onExpandSidebar?: (expanded: boolean) => void;
   onClosePlayer: () => void;
   onCloseSeries: () => void;
   onResetToHome: () => void;
@@ -20,17 +24,15 @@ interface UseDpadNavigationParams {
 }
 
 /**
- * Single Responsibility hook: manages keyboard arrow / Escape and Crew Dragon Remote D-pad navigation.
+ * Single Responsibility hook: manages keyboard arrow / Escape and Remote D-pad navigation.
  */
 export function useDpadNavigation({
   activeCategory,
   activeRows,
   focusedMovie,
-  sidebarExpanded,
   isPlayerOpen,
   isSeriesOpen,
   onFocusMovie,
-  onExpandSidebar,
   onClosePlayer,
   onCloseSeries,
   onResetToHome,
@@ -43,16 +45,16 @@ export function useDpadNavigation({
           onClosePlayer();
         } else if (isSeriesOpen) {
           onCloseSeries();
-        } else if (sidebarExpanded) {
-          onExpandSidebar(false);
         } else if (activeCategory !== 'home') {
           onResetToHome();
         }
         return;
       }
 
-      if (dir === 'ok' && focusedMovie) {
-        onLaunchWatch(focusedMovie);
+      if (dir === 'ok') {
+        if (focusedMovie) {
+          onLaunchWatch(focusedMovie);
+        }
         return;
       }
 
@@ -64,25 +66,17 @@ export function useDpadNavigation({
       let cIdx = activeRows[rIdx].items.findIndex((i) => i.id === focusedMovie.id);
       if (cIdx < 0) cIdx = 0;
 
-      if (dir === 'left') {
-        if (cIdx === 0) {
-          onExpandSidebar(true);
-        } else {
-          onExpandSidebar(false);
-          onFocusMovie(activeRows[rIdx].items[cIdx - 1]);
+      const next = computeNextDpadFocusIndex(
+        activeRows.map((r) => r.items.length),
+        rIdx,
+        cIdx,
+        dir
+      );
+      if (next) {
+        const targetMovie = activeRows[next.row]?.items[next.col];
+        if (targetMovie) {
+          onFocusMovie(targetMovie);
         }
-      } else if (dir === 'right') {
-        onExpandSidebar(false);
-        const nextC = Math.min(activeRows[rIdx].items.length - 1, cIdx + 1);
-        onFocusMovie(activeRows[rIdx].items[nextC]);
-      } else if (dir === 'down') {
-        const nextR = Math.min(activeRows.length - 1, rIdx + 1);
-        const targetCol = Math.min(activeRows[nextR].items.length - 1, cIdx);
-        onFocusMovie(activeRows[nextR].items[targetCol]);
-      } else if (dir === 'up') {
-        const prevR = Math.max(0, rIdx - 1);
-        const targetCol = Math.min(activeRows[prevR].items.length - 1, cIdx);
-        onFocusMovie(activeRows[prevR].items[targetCol]);
       }
     },
     [
@@ -91,10 +85,8 @@ export function useDpadNavigation({
       focusedMovie,
       isPlayerOpen,
       isSeriesOpen,
-      sidebarExpanded,
       onClosePlayer,
       onCloseSeries,
-      onExpandSidebar,
       onFocusMovie,
       onLaunchWatch,
       onResetToHome,
@@ -104,9 +96,17 @@ export function useDpadNavigation({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
-        document.activeElement?.tagName === 'INPUT' ||
-        document.activeElement?.tagName === 'TEXTAREA' ||
-        document.activeElement?.tagName === 'SELECT'
+        isEditableTarget(e.target) ||
+        isEditableTarget(document.activeElement)
+      ) {
+        return;
+      }
+      if (
+        (e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown') &&
+        (e.metaKey || e.ctrlKey || e.altKey)
       ) {
         return;
       }

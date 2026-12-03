@@ -225,3 +225,72 @@ test('Stage 0 (Task 1.3): all 9 ui primitives use Obsidian Cinema tokens and zer
     );
   }
 });
+
+
+test('Stage 0 (Task 2.1): keyboardShortcuts guards editable targets/modifiers and useDpadNavigation clamps ArrowLeft at col 0', async () => {
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/keyboardShortcuts.ts')).href;
+  const ks = (await import(modUrl)) as {
+    isEditableTarget: (target: unknown) => boolean;
+    isSearchShortcutEvent: (event: {
+      key: string;
+      metaKey?: boolean;
+      ctrlKey?: boolean;
+      altKey?: boolean;
+      shiftKey?: boolean;
+      target: unknown;
+    }) => boolean;
+    computeNextDpadFocusIndex: (
+      rowLengths: number[],
+      currentRow: number,
+      currentCol: number,
+      dir: 'up' | 'down' | 'left' | 'right'
+    ) => { row: number; col: number } | null;
+  };
+
+  // Review Focus #1: editable targets & modifier safety
+  assert.equal(ks.isEditableTarget(null), false);
+  assert.equal(ks.isEditableTarget({ tagName: 'DIV', isContentEditable: false }), false);
+  assert.equal(ks.isEditableTarget({ tagName: 'INPUT' }), true);
+  assert.equal(ks.isEditableTarget({ tagName: 'TEXTAREA' }), true);
+  assert.equal(ks.isEditableTarget({ tagName: 'SELECT' }), true);
+  assert.equal(ks.isEditableTarget({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(
+    ks.isEditableTarget({
+      tagName: 'SPAN',
+      isContentEditable: false,
+      closest: (sel: string) => (sel.includes('contenteditable') ? {} : null),
+    }),
+    true
+  );
+
+  assert.equal(ks.isSearchShortcutEvent({ key: 'k', metaKey: true, target: { tagName: 'BODY' } }), true);
+  assert.equal(ks.isSearchShortcutEvent({ key: 'K', ctrlKey: true, target: { tagName: 'DIV' } }), true);
+  assert.equal(ks.isSearchShortcutEvent({ key: '/', target: { tagName: 'BODY' } }), true);
+  assert.equal(ks.isSearchShortcutEvent({ key: '/', target: { tagName: 'INPUT' } }), false);
+  assert.equal(ks.isSearchShortcutEvent({ key: 'k', metaKey: true, target: { tagName: 'TEXTAREA' } }), false);
+  assert.equal(
+    ks.isSearchShortcutEvent({ key: '/', target: { tagName: 'DIV', isContentEditable: true } }),
+    false
+  );
+  assert.equal(ks.isSearchShortcutEvent({ key: 'k', altKey: true, target: { tagName: 'BODY' } }), false);
+  assert.equal(ks.isSearchShortcutEvent({ key: '/', ctrlKey: true, target: { tagName: 'BODY' } }), false);
+  assert.equal(ks.isSearchShortcutEvent({ key: '/', metaKey: true, target: { tagName: 'BODY' } }), false);
+  assert.equal(ks.isSearchShortcutEvent({ key: 'Escape', target: { tagName: 'BODY' } }), false);
+
+  // Review Focus #2: D-pad grid clamping (ArrowLeft at col 0 stays at col 0)
+  assert.equal(ks.computeNextDpadFocusIndex([], 0, 0, 'left'), null);
+  assert.deepEqual(ks.computeNextDpadFocusIndex([4, 2, 5], 1, 0, 'left'), { row: 1, col: 0 });
+  assert.deepEqual(ks.computeNextDpadFocusIndex([4, 2, 5], 1, 1, 'left'), { row: 1, col: 0 });
+  assert.deepEqual(ks.computeNextDpadFocusIndex([4, 2, 5], 1, 1, 'right'), { row: 1, col: 1 });
+  assert.deepEqual(ks.computeNextDpadFocusIndex([4, 2, 5], 0, 3, 'down'), { row: 1, col: 1 });
+  assert.deepEqual(ks.computeNextDpadFocusIndex([4, 2, 5], 2, 4, 'up'), { row: 1, col: 1 });
+
+  const dpadSrc = fs.readFileSync(path.join(CLIENT_SRC, 'hooks/useDpadNavigation.ts'), 'utf-8');
+  assert.match(dpadSrc, /isEditableTarget/);
+  assert.match(dpadSrc, /computeNextDpadFocusIndex/);
+  assert.doesNotMatch(dpadSrc, /onExpandSidebar\s*\(\s*true\s*\)/);
+  assert.doesNotMatch(dpadSrc, /else\s+if\s*\(\s*sidebarExpanded\s*\)/);
+
+  const shellCtxSrc = fs.readFileSync(path.join(CLIENT_SRC, 'context/VodShellContext.tsx'), 'utf-8');
+  assert.doesNotMatch(shellCtxSrc, /useDpadNavigation\s*\(\{[\s\S]*?onExpandSidebar/);
+});
