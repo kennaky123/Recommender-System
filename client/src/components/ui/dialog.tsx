@@ -13,7 +13,7 @@ const DialogOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Overlay
     ref={ref}
-    className={cn('fixed inset-0 z-50 bg-[#04060D]/95', className)}
+    className={cn('fixed inset-0 z-50 bg-black/80 backdrop-blur-sm', className)}
     {...props}
   />
 ));
@@ -28,7 +28,7 @@ const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        'fixed inset-0 z-50 flex flex-col bg-[#04060D] text-white focus:outline-none',
+        'fixed inset-0 z-50 flex flex-col bg-[#070709] text-[#F4F1EA] focus:outline-none',
         className
       )}
       {...props}
@@ -54,7 +54,7 @@ const DialogTitle = React.forwardRef<
   <DialogPrimitive.Title
     ref={ref}
     className={cn(
-      'text-[14px] font-bold uppercase tracking-wider text-white',
+      'font-display text-[18px] font-semibold tracking-[-0.015em] text-[#F4F1EA]',
       className
     )}
     {...props}
@@ -68,7 +68,7 @@ const DialogDescription = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Description
     ref={ref}
-    className={cn('text-[12px] text-[#87899D]', className)}
+    className={cn('text-[13px] text-[#A3A6B1]', className)}
     {...props}
   />
 ));

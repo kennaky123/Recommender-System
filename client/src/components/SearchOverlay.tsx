@@ -257,7 +257,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
             <div className="mt-7 flex justify-center">
               <Button
                 type="button"
-                variant="backlit"
+                variant="default"
                 disabled={isFetchingNextPage}
                 onClick={() => fetchNextPage()}
                 className="px-8"

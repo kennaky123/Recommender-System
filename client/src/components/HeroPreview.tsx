@@ -143,7 +143,7 @@ export const HeroPreview: React.FC<HeroPreviewProps> = ({
           <div className="flex flex-wrap items-center gap-3 pt-2.5">
             <Button
               type="button"
-              variant="backlit"
+              variant="default"
               size="lg"
               onClick={() => onTrailer(movie)}
             >

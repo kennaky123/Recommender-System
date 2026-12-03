@@ -32,7 +32,7 @@ export const MyListPage: React.FC = () => {
           <Button type="button" variant="secondary" size="sm" asChild>
             <Link to="/discover">DISCOVER HUB</Link>
           </Button>
-          <Button type="button" variant="backlit" size="sm" asChild>
+          <Button type="button" variant="default" size="sm" asChild>
             <Link
               to="/films"
               search={{
@@ -65,7 +65,7 @@ export const MyListPage: React.FC = () => {
               mission.
             </p>
             <div className="mt-4 flex gap-3">
-              <Button type="button" variant="backlit" size="sm" asChild>
+              <Button type="button" variant="default" size="sm" asChild>
                 <Link to="/discover">EXPLORE DISCOVER</Link>
               </Button>
               <Button type="button" variant="secondary" size="sm" asChild>

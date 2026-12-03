@@ -126,7 +126,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               ) : (
                 <Button
                   type="button"
-                  variant="backlit"
+                  variant="default"
                   size="sm"
                   asChild
                   className="w-full"

@@ -20,7 +20,7 @@ export const NotFoundPage: React.FC = () => {
         </p>
         <Button
           type="button"
-          variant="backlit"
+          variant="default"
           onClick={() => navigate({ to: '/' })}
           className="mt-6 px-6"
         >

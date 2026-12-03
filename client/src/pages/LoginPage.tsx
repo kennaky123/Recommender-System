@@ -145,7 +145,7 @@ export const LoginPage: React.FC = () => {
 
             <Button
               type="submit"
-              variant="backlit"
+              variant="default"
               disabled={isSubmitting}
               className="w-full mt-2"
             >

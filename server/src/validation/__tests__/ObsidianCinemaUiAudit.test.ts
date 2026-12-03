@@ -162,3 +162,66 @@ test('Stage 0 (Task 1.2): cinemaFormat formats natural metadata, short device la
   fmt.applyImageFallbackOnce(img);
   assert.equal(img.src, 'https://other.test/still-broken.jpg');
 });
+
+test('Stage 0 (Task 1.3): all 9 ui primitives use Obsidian Cinema tokens and zero variant="backlit" remains in client/src', () => {
+  const uiDir = path.join(CLIENT_SRC, 'components/ui');
+  const uiFiles = fs
+    .readdirSync(uiDir)
+    .filter((name) => name.endsWith('.tsx'))
+    .sort();
+
+  assert.deepEqual(uiFiles, [
+    'badge.tsx',
+    'button.tsx',
+    'card.tsx',
+    'dialog.tsx',
+    'dropdown-menu.tsx',
+    'input.tsx',
+    'skeleton.tsx',
+    'slider.tsx',
+    'tabs.tsx',
+  ]);
+
+  const forbiddenLegacy =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#04060D|#373B47|#87899D|#F0EA75|spacex-backlit-btn|\bbacklit\b/i;
+
+  for (const name of uiFiles) {
+    const content = fs.readFileSync(path.join(uiDir, name), 'utf-8');
+    assert.doesNotMatch(
+      content,
+      forbiddenLegacy,
+      `Legacy token or backlit variant leaked in components/ui/${name}`
+    );
+  }
+
+  const buttonSrc = fs.readFileSync(path.join(uiDir, 'button.tsx'), 'utf-8');
+  assert.match(buttonSrc, /rounded-full/);
+  assert.match(buttonSrc, /\bfrosted:/);
+  assert.match(buttonSrc, /\bdestructive:/);
+  assert.match(buttonSrc, /#F4F1EA/);
+  assert.match(buttonSrc, /#E5C158/);
+  assert.match(buttonSrc, /#E5484D/);
+
+  const sliderSrc = fs.readFileSync(path.join(uiDir, 'slider.tsx'), 'utf-8');
+  assert.match(sliderSrc, /rounded-full/);
+  assert.match(sliderSrc, /#F4F1EA/);
+
+  // Review Focus #3: verify no remaining variant="backlit" call sites anywhere in client/src
+  const walk = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walk(full));
+      else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full);
+    }
+    return out;
+  };
+  for (const file of walk(CLIENT_SRC)) {
+    const src = fs.readFileSync(file, 'utf-8');
+    assert.doesNotMatch(
+      src,
+      /variant\s*=\s*["']backlit["']/,
+      `Found legacy variant="backlit" in ${path.relative(CLIENT_SRC, file)}`
+    );
+  }
+});
