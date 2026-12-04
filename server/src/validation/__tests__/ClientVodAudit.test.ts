@@ -49,8 +49,10 @@ test('client integrates OnboardingModal (auth-only on /), CritiqueBar, Hidden Ge
   assert.match(routerText, /isAuthenticated/);
 
   const useVodFeedText = fs.readFileSync(path.join(CLIENT_SRC, 'hooks/useVodFeed.ts'), 'utf-8');
+  const homeFeedRowsText = fs.readFileSync(path.join(CLIENT_SRC, 'lib/homeFeedRows.ts'), 'utf-8');
   assert.match(useVodFeedText, /hiddenGems/);
-  assert.match(useVodFeedText, /HIDDEN GEMS/);
+  assert.match(homeFeedRowsText, /hiddenGems/);
+  assert.match(homeFeedRowsText, /Khám phá mới/);
 
   const discoverText = fs.readFileSync(path.join(CLIENT_SRC, 'pages/DiscoverPage.tsx'), 'utf-8');
   assert.match(discoverText, /CritiqueBar/);

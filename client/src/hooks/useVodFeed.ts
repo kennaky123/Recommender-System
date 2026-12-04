@@ -7,6 +7,12 @@ import {
   toggleMyList,
 } from '@/api';
 import { useRecommendationsQuery } from '@/hooks/useVodQueries';
+import {
+  buildHomeFeedRows,
+  type CardVariant,
+  type VodRowConfig,
+  type VodRowKey,
+} from '@/lib/homeFeedRows';
 import { vodQueryKeys } from '@/lib/queryClient';
 import { useCabinUiStore } from '@/store/zustand/useCabinUiStore';
 import {
@@ -17,12 +23,7 @@ import {
   RecommendedMovie,
 } from '@/types';
 
-export interface VodRowConfig {
-  title: string;
-  items: RecommendedMovie[];
-  showProgress?: boolean;
-  allowViewAll?: boolean;
-}
+export type { CardVariant, VodRowConfig, VodRowKey };
 
 /**
  * Single Responsibility hook combining TanStack Query server state with Zustand Cabin UI store.
@@ -53,9 +54,11 @@ export function useVodFeed(
       if (prev) {
         const updated =
           feed.newForYou.find((m) => m.id === prev.id) ??
+          feed.becauseYouWatched?.items.find((m) => m.id === prev.id) ??
           feed.popularSuggestions.find((m) => m.id === prev.id) ??
           feed.hiddenGems?.find((m) => m.id === prev.id) ??
-          feed.continueWatching.find((m) => m.id === prev.id);
+          feed.continueWatching.find((m) => m.id === prev.id) ??
+          feed.myList.find((m) => m.id === prev.id);
         if (updated) return updated;
         if (prev.id > 0) return prev;
       }
@@ -100,6 +103,7 @@ export function useVodFeed(
         ...(feed.hiddenGems ?? []),
         ...feed.popularSuggestions,
         ...feed.continueWatching,
+        ...feed.myList,
       ];
       const match = pool.find((m) => m?.id === movieId && m.sessionId);
       return match
@@ -125,10 +129,10 @@ export function useVodFeed(
       setFocusedMovie((prev) =>
         prev && prev.id === targetId ? { ...prev, inMyList } : prev
       );
-      showToast(inMyList ? 'ADDED TO MY LIST' : 'REMOVED FROM MY LIST');
+      showToast(inMyList ? 'Đã thêm vào Danh sách' : 'Đã xóa khỏi Danh sách');
     },
     onError: () => {
-      showToast('COULD NOT UPDATE MY LIST');
+      showToast('Không thể cập nhật Danh sách');
     },
   });
 
@@ -155,10 +159,10 @@ export function useVodFeed(
       setFocusedMovie((prev) =>
         prev && prev.id === targetId ? { ...prev, userRating: rating } : prev
       );
-      showToast(`RATED ${rating}★ — RECOMMENDATIONS RE-RANKED`);
+      showToast(`Đã lưu đánh giá ${rating}★`);
     },
     onError: () => {
-      showToast('FAILED TO SAVE RATING');
+      showToast('Không thể lưu đánh giá lúc này');
     },
   });
 
@@ -194,46 +198,7 @@ export function useVodFeed(
     },
   });
 
-  const activeRows = useMemo<VodRowConfig[]>(() => {
-    if (!feed) return [];
-    const rows: VodRowConfig[] = [
-      {
-        title: 'NEW FOR YOU',
-        items: feed.newForYou.slice(0, 8),
-        allowViewAll: true,
-      },
-      {
-        title: 'POPULAR SUGGESTIONS FOR YOU',
-        items: feed.popularSuggestions.slice(0, 8),
-      },
-    ];
-    if ((feed.hiddenGems?.length ?? 0) > 0) {
-      rows.push({
-        title: 'HIDDEN GEMS • KHÁM PHÁ MỚI',
-        items: (feed.hiddenGems ?? []).slice(0, 8),
-      });
-    }
-    if (feed.continueWatching.length > 0) {
-      rows.push({
-        title: 'CONTINUE WATCHING',
-        items: feed.continueWatching.slice(0, 8),
-        showProgress: true,
-      });
-    }
-    if (feed.becauseYouWatched && feed.becauseYouWatched.items.length > 0) {
-      rows.push({
-        title: `BECAUSE YOU LIKED ${feed.becauseYouWatched.anchorTitle}`,
-        items: feed.becauseYouWatched.items.slice(0, 8),
-      });
-    }
-    if (feed.myList.length > 0) {
-      rows.push({
-        title: 'MY LIST',
-        items: feed.myList.slice(0, 8),
-      });
-    }
-    return rows;
-  }, [feed]);
+  const activeRows = useMemo<VodRowConfig[]>(() => buildHomeFeedRows(feed), [feed]);
 
   const handleSelectMovie = useCallback(
     async (movie: RecommendedMovie) => {

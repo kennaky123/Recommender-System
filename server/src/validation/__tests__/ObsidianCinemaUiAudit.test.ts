@@ -431,3 +431,157 @@ test('Stage 0 (Final Fix Pass): shouldIgnoreDpadKeyEvent prevents menu/dialog co
   assert.match(topNavSrc, /px-4 sm:px-\[clamp\(20px,4vw,56px\)\]/);
   assert.match(topNavSrc, /hidden sm:inline text-\[#6A6D78\]/);
 });
+
+
+test('Stage 1 (Task 3.1): homeFeedRows builds exact 6-row Obsidian Cinema cadence and useVodFeed uses natural Vietnamese toasts', async () => {
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/homeFeedRows.ts')).href;
+  const rowsMod = (await import(modUrl)) as {
+    buildHomeFeedRows: (feed: Record<string, unknown> | null) => Array<{
+      key: string;
+      title: string;
+      subtitle?: string;
+      items: Array<{ id: number }>;
+      cardVariant: 'poster' | 'backdrop';
+      showProgress?: boolean;
+      badgeText?: string;
+      allowViewAll?: boolean;
+    }>;
+    formatSeriesEpisodeBadge: (m: {
+      mediaType: 'movie' | 'tv';
+      lastSeason?: number;
+      lastEpisode?: number;
+    }) => string | null;
+    clampWatchProgress: (percent?: number) => number | null;
+  };
+
+  assert.deepEqual(rowsMod.buildHomeFeedRows(null), []);
+
+  const makeItems = (start: number, count: number) =>
+    Array.from({ length: count }, (_, idx) => ({ id: start + idx }));
+
+  const fullRows = rowsMod.buildHomeFeedRows({
+    continueWatching: makeItems(1, 10),
+    newForYou: makeItems(20, 10),
+    becauseYouWatched: { anchorTitle: 'Interstellar', items: makeItems(40, 10) },
+    hiddenGems: makeItems(60, 10),
+    popularSuggestions: makeItems(80, 10),
+    myList: makeItems(100, 10),
+  });
+
+  assert.deepEqual(
+    fullRows.map((r) => ({
+      key: r.key,
+      title: r.title,
+      cardVariant: r.cardVariant,
+      count: r.items.length,
+      showProgress: Boolean(r.showProgress),
+      allowViewAll: Boolean(r.allowViewAll),
+      badgeText: r.badgeText ?? null,
+    })),
+    [
+      {
+        key: 'continue',
+        title: 'Tiếp tục xem',
+        cardVariant: 'backdrop',
+        count: 8,
+        showProgress: true,
+        allowViewAll: false,
+        badgeText: null,
+      },
+      {
+        key: 'for_you',
+        title: 'Dành riêng cho bạn',
+        cardVariant: 'poster',
+        count: 8,
+        showProgress: false,
+        allowViewAll: true,
+        badgeText: null,
+      },
+      {
+        key: 'because_watched',
+        title: 'Vì bạn đã xem Interstellar',
+        cardVariant: 'poster',
+        count: 8,
+        showProgress: false,
+        allowViewAll: false,
+        badgeText: null,
+      },
+      {
+        key: 'hidden_gems',
+        title: 'Khám phá mới',
+        cardVariant: 'backdrop',
+        count: 8,
+        showProgress: false,
+        allowViewAll: false,
+        badgeText: 'Hidden Gem',
+      },
+      {
+        key: 'popular',
+        title: 'Phổ biến',
+        cardVariant: 'poster',
+        count: 8,
+        showProgress: false,
+        allowViewAll: false,
+        badgeText: null,
+      },
+      {
+        key: 'my_list',
+        title: 'Danh sách của tôi',
+        cardVariant: 'poster',
+        count: 8,
+        showProgress: false,
+        allowViewAll: false,
+        badgeText: null,
+      },
+    ]
+  );
+
+  assert.equal(
+    fullRows[3].subtitle,
+    'Những tác phẩm ít người biết nhưng được đánh giá cao'
+  );
+
+  // Review Focus #4: empty rows are omitted cleanly
+  const sparseRows = rowsMod.buildHomeFeedRows({
+    continueWatching: [],
+    newForYou: makeItems(1, 3),
+    becauseYouWatched: null,
+    hiddenGems: [],
+    popularSuggestions: makeItems(10, 2),
+    myList: [],
+  });
+  assert.deepEqual(
+    sparseRows.map((r) => r.key),
+    ['for_you', 'popular']
+  );
+
+  // Series episode badge & watch progress clamping
+  assert.equal(
+    rowsMod.formatSeriesEpisodeBadge({ mediaType: 'tv', lastSeason: 2, lastEpisode: 5 }),
+    'Mùa 2 · Tập 5'
+  );
+  assert.equal(
+    rowsMod.formatSeriesEpisodeBadge({ mediaType: 'tv', lastEpisode: 3 }),
+    'Mùa 1 · Tập 3'
+  );
+  assert.equal(
+    rowsMod.formatSeriesEpisodeBadge({ mediaType: 'movie', lastSeason: 1, lastEpisode: 2 }),
+    null
+  );
+  assert.equal(rowsMod.formatSeriesEpisodeBadge({ mediaType: 'tv' }), null);
+
+  assert.equal(rowsMod.clampWatchProgress(undefined), null);
+  assert.equal(rowsMod.clampWatchProgress(0), null);
+  assert.equal(rowsMod.clampWatchProgress(-10), null);
+  assert.equal(rowsMod.clampWatchProgress(Number.NaN), null);
+  assert.equal(rowsMod.clampWatchProgress(1.5), 4);
+  assert.equal(rowsMod.clampWatchProgress(48.6), 49);
+  assert.equal(rowsMod.clampWatchProgress(120), 100);
+
+  const feedSrc = fs.readFileSync(path.join(CLIENT_SRC, 'hooks/useVodFeed.ts'), 'utf-8');
+  assert.match(feedSrc, /buildHomeFeedRows/);
+  assert.match(feedSrc, /Đã thêm vào Danh sách/);
+  assert.match(feedSrc, /Đã xóa khỏi Danh sách/);
+  assert.match(feedSrc, /Đã lưu đánh giá/);
+  assert.doesNotMatch(feedSrc, /RE-RANKED|NEW FOR YOU|POPULAR SUGGESTIONS FOR YOU|HIDDEN GEMS •/i);
+});
