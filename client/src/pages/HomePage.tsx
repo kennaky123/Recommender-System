@@ -132,7 +132,7 @@ export const HomePage: React.FC = () => {
           selectedDevice={selectedDevice}
           onSelectDevice={setSelectedDevice}
           onTrailer={(m) => launchPlayer(m, 'trailer', 1, 1)}
-          onWatch={(m) => launchPlayer(m, 'watch')}
+          onWatch={(m) => launchPlayer(m, 'watch', m.lastSeason, m.lastEpisode)}
           onToggleMyList={handleToggleMyList}
           onRate={handleRate}
           onOpenEpisodes={

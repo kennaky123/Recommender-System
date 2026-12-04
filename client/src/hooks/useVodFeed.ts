@@ -32,7 +32,9 @@ export function useVodFeed(
   userId: number,
   activeMood: MoodTag,
   activeCategory: NavCategory,
-  selectedDevice: PlaybackDevice = 'CABIN DISPLAY 8K'
+  selectedDevice: PlaybackDevice = 'CABIN DISPLAY 8K',
+  isAuthenticated = true,
+  onRequireAuth?: () => void
 ) {
   const queryClient = useQueryClient();
   const {
@@ -211,16 +213,26 @@ export function useVodFeed(
 
   const handleToggleMyList = useCallback(
     async (movieId: number) => {
+      if (!isAuthenticated) {
+        showToast('Vui lòng đăng nhập để lưu vào Danh sách');
+        onRequireAuth?.();
+        return;
+      }
       await watchlistMutation.mutateAsync(movieId).catch(() => null);
     },
-    [watchlistMutation]
+    [isAuthenticated, onRequireAuth, showToast, watchlistMutation]
   );
 
   const handleRate = useCallback(
     async (movieId: number, rating: number) => {
+      if (!isAuthenticated) {
+        showToast('Vui lòng đăng nhập để đánh giá phim');
+        onRequireAuth?.();
+        return;
+      }
       await ratingMutation.mutateAsync({ movieId, rating }).catch(() => null);
     },
-    [ratingMutation]
+    [isAuthenticated, onRequireAuth, ratingMutation, showToast]
   );
 
   const handleProgressSync = useCallback(

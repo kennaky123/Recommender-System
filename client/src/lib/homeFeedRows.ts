@@ -112,3 +112,23 @@ export function clampWatchProgress(percent?: number): number | null {
   }
   return Math.min(100, Math.max(4, Math.round(percent!)));
 }
+
+export function resolvePlaybackTarget(
+  movie: Pick<RecommendedMovie, 'lastSeason' | 'lastEpisode'>,
+  season?: number,
+  episode?: number
+): { season: number; episode: number } {
+  const resolvedSeason =
+    Number.isFinite(season) && (season ?? 0) > 0
+      ? Math.trunc(season!)
+      : Number.isFinite(movie.lastSeason) && (movie.lastSeason ?? 0) > 0
+        ? Math.trunc(movie.lastSeason!)
+        : 1;
+  const resolvedEpisode =
+    Number.isFinite(episode) && (episode ?? 0) > 0
+      ? Math.trunc(episode!)
+      : Number.isFinite(movie.lastEpisode) && (movie.lastEpisode ?? 0) > 0
+        ? Math.trunc(movie.lastEpisode!)
+        : 1;
+  return { season: resolvedSeason, episode: resolvedEpisode };
+}

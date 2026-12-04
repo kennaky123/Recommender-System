@@ -4,6 +4,7 @@ import { ensureMovieInDb } from '@/api';
 import { useAuth } from '@/context/AuthContext';
 import { DpadDirection, useDpadNavigation } from '@/hooks/useDpadNavigation';
 import { useVodFeed, VodRowConfig } from '@/hooks/useVodFeed';
+import { resolvePlaybackTarget } from '@/lib/homeFeedRows';
 import { trackTelemetryEvent } from '@/lib/telemetry';
 import { useAppDispatch, useAppSelector } from '@/store/redux/hooks';
 import {
@@ -89,7 +90,7 @@ function deriveCategoryFromPath(pathname: string): NavCategory {
 export const VodShellProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const { activeUserId } = useAuth();
+  const { activeUserId, isAuthenticated } = useAuth();
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
   const pathname = useRouterState({
@@ -120,6 +121,10 @@ export const VodShellProvider: React.FC<{ children: React.ReactNode }> = ({
   const openPlayer = useCabinUiStore((s) => s.openPlayer);
   const closePlayer = useCabinUiStore((s) => s.closePlayer);
 
+  const onRequireAuth = useCallback(() => {
+    navigate({ to: '/login' });
+  }, [navigate]);
+
   const {
     feed,
     loading,
@@ -134,7 +139,14 @@ export const VodShellProvider: React.FC<{ children: React.ReactNode }> = ({
     handleToggleMyList,
     handleRate,
     handleProgressSync,
-  } = useVodFeed(activeUserId, activeMood, activeCategory, selectedDevice);
+  } = useVodFeed(
+    activeUserId,
+    activeMood,
+    activeCategory,
+    selectedDevice,
+    isAuthenticated,
+    onRequireAuth
+  );
 
   const navigateToCategory = useCallback(
     (cat: NavCategory) => {
@@ -236,15 +248,16 @@ export const VodShellProvider: React.FC<{ children: React.ReactNode }> = ({
     async (
       movie: RecommendedMovie,
       mode: 'watch' | 'trailer',
-      season = 1,
-      episode = 1
+      season?: number,
+      episode?: number
     ) => {
       const ensured = movie.id < 0 ? await ensureMovieInDb(movie) : movie;
+      const target = resolvePlaybackTarget(ensured, season, episode);
       openPlayer({
         movie: ensured,
         mode,
-        season: season || ensured.lastSeason || 1,
-        episode: episode || ensured.lastEpisode || 1,
+        season: target.season,
+        episode: target.episode,
       });
     },
     [openPlayer]

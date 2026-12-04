@@ -686,3 +686,58 @@ test('Stage 1 (Task 3.3): HeroPreview, MoodFilterBar, and HomePage enforce Obsid
   assert.match(homeSrc, /Không thể tải danh sách phim lúc này/);
   assert.doesNotMatch(homeSrc, /\bpl-20\b|\bpl-24\b/);
 });
+
+
+test('Stage 1 (Final Fix Pass): Hero onWatch resumes TV series episode, CinemaMovieCard guards hidden buttons with pointer-events-none, and Guest watchlist/rating prompts login', async () => {
+  // 1. Runtime check for TV episode resume resolution
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/homeFeedRows.ts')).href;
+  const rowsMod = (await import(modUrl)) as {
+    resolvePlaybackTarget?: (
+      movie: { lastSeason?: number; lastEpisode?: number },
+      season?: number,
+      episode?: number
+    ) => { season: number; episode: number };
+  };
+  assert.equal(typeof rowsMod.resolvePlaybackTarget, 'function');
+  assert.deepEqual(
+    rowsMod.resolvePlaybackTarget!({ lastSeason: 2, lastEpisode: 5 }),
+    { season: 2, episode: 5 }
+  );
+  assert.deepEqual(
+    rowsMod.resolvePlaybackTarget!({ lastSeason: 2, lastEpisode: 5 }, 3, 1),
+    { season: 3, episode: 1 }
+  );
+  assert.deepEqual(rowsMod.resolvePlaybackTarget!({}), { season: 1, episode: 1 });
+
+  const shellCtxSrc = fs.readFileSync(path.join(CLIENT_SRC, 'context/VodShellContext.tsx'), 'utf-8');
+  const homeSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/HomePage.tsx'), 'utf-8');
+  assert.match(shellCtxSrc, /resolvePlaybackTarget/);
+  assert.doesNotMatch(
+    shellCtxSrc,
+    /season\s*=\s*1,\s*episode\s*=\s*1/,
+    'launchPlayer must not hard-default season=1, episode=1 before checking movie.lastSeason/lastEpisode'
+  );
+  assert.match(
+    homeSrc,
+    /onWatch=\{\(m\)\s*=>\s*launchPlayer\(m,\s*'watch',\s*m\.lastSeason,\s*m\.lastEpisode\)\}/
+  );
+
+  // 2. CinemaMovieCard invisible sibling buttons must not intercept mobile touch taps
+  const cardSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CinemaMovieCard.tsx'), 'utf-8');
+  const pointerGuards = cardSrc.match(
+    /pointer-events-none\s+group-hover:pointer-events-auto\s+focus-visible:pointer-events-auto/g
+  );
+  assert.equal(
+    pointerGuards?.length ?? 0,
+    2,
+    'Both onRemove and onQuickPlay buttons must gate pointer events until hovered or focus-visible'
+  );
+
+  // 3. Guest watchlist/rating actions prompt login instead of triggering 401 failure toast
+  const feedSrc = fs.readFileSync(path.join(CLIENT_SRC, 'hooks/useVodFeed.ts'), 'utf-8');
+  assert.match(shellCtxSrc, /isAuthenticated/);
+  assert.match(shellCtxSrc, /useVodFeed\([\s\S]*?isAuthenticated/);
+  assert.match(feedSrc, /isAuthenticated/);
+  assert.match(feedSrc, /Vui lòng đăng nhập/);
+  assert.match(feedSrc, /onRequireAuth/);
+});

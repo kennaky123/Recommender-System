@@ -129,7 +129,7 @@ export const CinemaMovieCard: React.FC<CinemaMovieCardProps> = ({
             e.stopPropagation();
             onRemove(movie);
           }}
-          className="absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full flex items-center justify-center bg-[#070709]/80 backdrop-blur-md border border-white/15 text-[#F4F1EA] hover:bg-[#E5484D] hover:border-[#E5484D] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-[opacity,background-color,border-color] duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
+          className="absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full flex items-center justify-center bg-[#070709]/80 backdrop-blur-md border border-white/15 text-[#F4F1EA] hover:bg-[#E5484D] hover:border-[#E5484D] pointer-events-none group-hover:pointer-events-auto focus-visible:pointer-events-auto opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-[opacity,background-color,border-color] duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
         >
           <X size={14} strokeWidth={2.2} />
         </button>
@@ -145,7 +145,7 @@ export const CinemaMovieCard: React.FC<CinemaMovieCardProps> = ({
             onQuickPlay(movie);
           }}
           className={cn(
-            'absolute z-10 w-9 h-9 rounded-full flex items-center justify-center bg-[#070709]/80 backdrop-blur-md border border-white/20 text-[#F4F1EA] hover:bg-[#F4F1EA] hover:text-[#070709] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-[opacity,background-color,color,border-color] duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]',
+            'absolute z-10 w-9 h-9 rounded-full flex items-center justify-center bg-[#070709]/80 backdrop-blur-md border border-white/20 text-[#F4F1EA] hover:bg-[#F4F1EA] hover:text-[#070709] pointer-events-none group-hover:pointer-events-auto focus-visible:pointer-events-auto opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-[opacity,background-color,color,border-color] duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]',
             variant === 'poster' ? 'bottom-[54px] right-2.5' : 'bottom-3 right-3'
           )}
         >
