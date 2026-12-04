@@ -585,3 +585,50 @@ test('Stage 1 (Task 3.1): homeFeedRows builds exact 6-row Obsidian Cinema cadenc
   assert.match(feedSrc, /Đã lưu đánh giá/);
   assert.doesNotMatch(feedSrc, /RE-RANKED|NEW FOR YOU|POPULAR SUGGESTIONS FOR YOU|HIDDEN GEMS •/i);
 });
+
+
+test('Stage 1 (Task 3.2): CinemaMovieCard and ContentRow implement 2:3/16:9 framing, single-shot fallback, sibling action buttons, and hover scroll arrows without transition-all', () => {
+  const cardSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CinemaMovieCard.tsx'), 'utf-8');
+  const rowSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/ContentRow.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#373B47|#87899D|#F0EA75|spacex-card-focused|transition-all|ProviderLogo/i;
+
+  assert.doesNotMatch(cardSrc, forbidden, 'Legacy token, ProviderLogo, or transition-all leaked in CinemaMovieCard.tsx');
+  assert.doesNotMatch(rowSrc, forbidden, 'Legacy token, ProviderLogo, or transition-all leaked in ContentRow.tsx');
+
+  // Review Focus #1: framing & single-shot image fallback
+  assert.match(cardSrc, /aspect-\[2\/3\]/);
+  assert.match(cardSrc, /aspect-video/);
+  assert.match(cardSrc, /object-\[50%_20%\]/);
+  assert.match(cardSrc, /resolveCinemaImage/);
+  assert.match(cardSrc, /applyImageFallbackOnce/);
+  assert.match(cardSrc, /formatCompactMeta/);
+  assert.match(cardSrc, /formatSeriesEpisodeBadge/);
+  assert.match(cardSrc, /clampWatchProgress/);
+  assert.match(cardSrc, /#E5C158/);
+  assert.match(cardSrc, /#F4F1EA/);
+  assert.match(cardSrc, /duration-\[280ms\]/);
+  assert.match(cardSrc, /stopPropagation/);
+
+  // Review Focus #2: primary button must not wrap sibling quick-play/remove buttons
+  assert.match(cardSrc, /onQuickPlay/);
+  assert.match(cardSrc, /onRemove/);
+  assert.doesNotMatch(
+    cardSrc,
+    /<button\b(?:(?!<\/button>)[\s\S])*?<button\b/,
+    'CinemaMovieCard must not nest <button> inside <button>'
+  );
+
+  // ContentRow uses CinemaMovieCard, responsive 2:3 + 16:9 widths, and scroll controls
+  assert.match(rowSrc, /CinemaMovieCard/);
+  assert.match(rowSrc, /cardVariant\s*=\s*'poster'/);
+  assert.match(rowSrc, /w-\[152px\]/);
+  assert.match(rowSrc, /w-\[260px\]/);
+  assert.match(rowSrc, /scrollContainerRef/);
+  assert.match(rowSrc, /scrollBy/);
+  assert.match(rowSrc, /canScrollLeft/);
+  assert.match(rowSrc, /canScrollRight/);
+  assert.match(rowSrc, /Xem tất cả/);
+  assert.doesNotMatch(rowSrc, /\bpl-20\b|\bpl-24\b|BROWSE ALL/);
+});
