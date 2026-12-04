@@ -632,3 +632,57 @@ test('Stage 1 (Task 3.2): CinemaMovieCard and ContentRow implement 2:3/16:9 fram
   assert.match(rowSrc, /Xem tất cả/);
   assert.doesNotMatch(rowSrc, /\bpl-20\b|\bpl-24\b|BROWSE ALL/);
 });
+
+
+test('Stage 1 (Task 3.3): HeroPreview, MoodFilterBar, and HomePage enforce Obsidian Cinema Hero-First, zero MOOD AI/% MATCH, stable hero, and Silent Telemetry', () => {
+  const heroSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/HeroPreview.tsx'), 'utf-8');
+  const moodSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/MoodFilterBar.tsx'), 'utf-8');
+  const homeSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/HomePage.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#373B47|#87899D|#F0EA75|spacex-backlit-btn|transition-all|% MATCH|MOOD AI|TELEMETRY LINK ERROR|BROWSE FULL CATALOG/i;
+
+  for (const [name, src] of [
+    ['HeroPreview.tsx', heroSrc],
+    ['MoodFilterBar.tsx', moodSrc],
+    ['HomePage.tsx', homeSrc],
+  ] as const) {
+    assert.doesNotMatch(src, forbidden, `Legacy token, transition-all, or banned label leaked in ${name}`);
+  }
+
+  // HeroPreview atmospheric scrim, grain, typography, metadata & inline rating
+  assert.match(heroSrc, /min-h-\[78vh\]/);
+  assert.match(heroSrc, /max-h-\[860px\]/);
+  assert.match(heroSrc, /rgba\(7,7,9,0\.28\)/);
+  assert.match(heroSrc, /rgba\(7,7,9,0\.92\)/);
+  assert.match(heroSrc, /feTurbulence/);
+  assert.match(heroSrc, /opacity-\[0\.025\]/);
+  assert.match(heroSrc, /resolveCinemaImage/);
+  assert.match(heroSrc, /applyImageFallbackOnce/);
+  assert.match(heroSrc, /object-\[50%_20%\]/);
+  assert.match(heroSrc, /formatMovieMetaParts/);
+  assert.match(heroSrc, /font-display/);
+  assert.match(heroSrc, /Xem ngay/);
+  assert.match(heroSrc, /Trailer/);
+  assert.match(heroSrc, /Danh sách/);
+  assert.match(heroSrc, /Đánh giá/);
+  assert.match(heroSrc, /#E5C158/);
+  assert.doesNotMatch(heroSrc, /ProviderLogo|uppercase[^>]*>\s*\{movie\.title\}/);
+
+  // MoodFilterBar Vietnamese pills without MOOD AI
+  assert.match(moodSrc, /MOOD_VI_LABELS/);
+  assert.match(moodSrc, /rounded-full/);
+  assert.match(moodSrc, /aria-pressed/);
+  assert.doesNotMatch(moodSrc, /\bpl-20\b|\bpl-24\b/);
+
+  // Review Focus #3: HomePage anchors Hero on feed.heroFeatured and preserves hover_focus + quick-play click telemetry
+  assert.match(homeSrc, /feed\?\.heroFeatured\s*\?\?\s*focusedMovie/);
+  assert.match(homeSrc, /hover_focus/);
+  assert.match(homeSrc, /eventType:\s*'click'/);
+  assert.match(homeSrc, /sessionId:\s*movie\.sessionId/);
+  assert.match(homeSrc, /impressionId:\s*movie\.impressionId/);
+  assert.match(homeSrc, /cardVariant=\{row\.cardVariant\}/);
+  assert.match(homeSrc, /onQuickPlay=\{handleQuickPlayCard\}/);
+  assert.match(homeSrc, /Không thể tải danh sách phim lúc này/);
+  assert.doesNotMatch(homeSrc, /\bpl-20\b|\bpl-24\b/);
+});

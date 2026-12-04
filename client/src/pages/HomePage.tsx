@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { ContentRow } from '../components/ContentRow';
-import { HeroPreview } from '../components/HeroPreview';
-import { MoodFilterBar } from '../components/MoodFilterBar';
-import { useVodShell } from '../context/VodShellContext';
-import { trackTelemetryEvent } from '../lib/telemetry';
-import { MoodTag, RecommendedMovie } from '../types';
+import { ContentRow } from '@/components/ContentRow';
+import { HeroPreview } from '@/components/HeroPreview';
+import { MoodFilterBar } from '@/components/MoodFilterBar';
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { useVodShell } from '@/context/VodShellContext';
+import { trackTelemetryEvent } from '@/lib/telemetry';
+import type { MoodTag, RecommendedMovie } from '@/types';
 
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
@@ -23,7 +25,6 @@ export const HomePage: React.FC = () => {
     setActiveMood,
     selectedDevice,
     setSelectedDevice,
-    handleSelectMovie,
     handleToggleMyList,
     handleRate,
     launchPlayer,
@@ -54,16 +55,45 @@ export const HomePage: React.FC = () => {
     [selectedDevice, setFocusedMovie]
   );
 
+  const handleQuickPlayCard = useCallback(
+    (movie: RecommendedMovie) => {
+      if (movie.id > 0) {
+        trackTelemetryEvent({
+          movieId: movie.id,
+          sessionId: movie.sessionId,
+          impressionId: movie.impressionId,
+          eventType: 'click',
+          contextPayload: { device: selectedDevice, source: 'quick_play' },
+        });
+      }
+      void launchPlayer(
+        movie,
+        'watch',
+        movie.lastSeason ?? 1,
+        movie.lastEpisode ?? 1
+      );
+    },
+    [launchPlayer, selectedDevice]
+  );
+
   if (loading && !feed) {
     return (
-      <div className="pl-24 pr-10 pt-16 space-y-6">
-        <div className="h-64 w-full max-w-2xl bg-[#131A35] rounded-[6px] animate-pulse" />
-        <div className="grid grid-cols-4 gap-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div
-              key={i}
-              className="aspect-video bg-[#131A35] rounded-[6px] animate-pulse"
-            />
+      <div className="space-y-6">
+        <div className="min-h-[78vh] bg-[#0D0E12] flex items-end pt-24 pb-10 px-4 sm:px-[clamp(20px,4vw,56px)]">
+          <div className="max-w-[600px] w-full space-y-3.5">
+            <Skeleton className="h-6 w-56 rounded-full" />
+            <Skeleton className="h-12 w-3/4 rounded-[8px]" />
+            <Skeleton className="h-4 w-64 rounded-[8px]" />
+            <Skeleton className="h-10 w-full rounded-[8px]" />
+            <div className="flex items-center gap-3 pt-1">
+              <Skeleton className="h-11 w-36 rounded-full" />
+              <Skeleton className="h-11 w-28 rounded-full" />
+            </div>
+          </div>
+        </div>
+        <div className="px-4 sm:px-[clamp(20px,4vw,56px)] pt-6 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Skeleton key={i} className="aspect-[2/3] w-full rounded-[8px]" />
           ))}
         </div>
       </div>
@@ -72,18 +102,26 @@ export const HomePage: React.FC = () => {
 
   if (error && !feed) {
     return (
-      <div className="pl-24 pr-10 pt-16">
-        <div className="border border-[#87899D] bg-[#0B1023] p-6 rounded-[4px] max-w-lg">
-          <h2 className="text-[16px] font-bold uppercase text-white">
-            TELEMETRY LINK ERROR
+      <div className="pt-28 px-4 sm:px-[clamp(20px,4vw,56px)]">
+        <div className="rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-6 max-w-lg space-y-3">
+          <h2 className="font-display text-[18px] font-semibold text-[#F4F1EA]">
+            Không thể tải danh sách phim lúc này
           </h2>
-          <p className="text-[13px] text-[#C8D0E0] mt-1">{error}</p>
+          <p className="text-[13px] text-[#A3A6B1]">{error}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => window.location.reload()}
+          >
+            Thử lại
+          </Button>
         </div>
       </div>
     );
   }
 
-  const currentHero = focusedMovie ?? feed?.heroFeatured;
+  const currentHero = feed?.heroFeatured ?? focusedMovie;
 
   return (
     <>
@@ -118,21 +156,21 @@ export const HomePage: React.FC = () => {
 
       {activeRows.map((row) => (
         <ContentRow
-          key={row.title}
+          key={row.key}
           title={row.title}
+          subtitle={row.subtitle}
           items={row.items}
           focusedId={focusedMovie?.id ?? null}
+          cardVariant={row.cardVariant}
           showProgress={row.showProgress}
+          badgeText={row.badgeText}
           onFocusItem={handleFocusCard}
           onSelectItem={navigateToMovie}
+          onQuickPlay={handleQuickPlayCard}
           onViewAll={
             row.allowViewAll ? () => navigateToCategory('films') : undefined
           }
-          viewAllLabel={
-            row.allowViewAll && feed
-              ? `BROWSE FULL CATALOG (${feed.engineStats.totalMovies.toLocaleString()})`
-              : undefined
-          }
+          viewAllLabel={row.allowViewAll ? 'Xem tất cả' : undefined}
         />
       ))}
     </>
