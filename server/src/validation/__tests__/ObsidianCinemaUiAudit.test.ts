@@ -741,3 +741,93 @@ test('Stage 1 (Final Fix Pass): Hero onWatch resumes TV series episode, CinemaMo
   assert.match(feedSrc, /Vui lòng đăng nhập/);
   assert.match(feedSrc, /onRequireAuth/);
 });
+
+
+test('Stage 2 (Task 4.1): critiqueCopy and catalogFormat handle relaxation dedup, active counts, genre casing, and page clamping', async () => {
+  const critiqueUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/critiqueCopy.ts')).href;
+  const critiqueMod = (await import(critiqueUrl)) as {
+    formatRelaxedMessage: (constraints: string[]) => string;
+    hasActiveCritiqueFilters?: (c: Record<string, unknown>) => boolean;
+    countActiveCritiqueFilters?: (c: Record<string, unknown>) => number;
+  };
+
+  assert.equal(critiqueMod.formatRelaxedMessage([]), '');
+  assert.equal(
+    critiqueMod.formatRelaxedMessage([
+      '  Đã mở rộng thời lượng lên <= 120 phút để có thêm lựa chọn phù hợp  ',
+      'Đã mở rộng   thời lượng lên <= 120 phút để có thêm lựa chọn phù hợp',
+    ]),
+    'Đã mở rộng thời lượng lên <= 120 phút để có thêm lựa chọn phù hợp'
+  );
+  assert.equal(
+    critiqueMod.formatRelaxedMessage(['preferHiddenGem', 'minYear', 'maxRuntime']),
+    'Đã nới lỏng nhẹ ưu tiên phim ít phổ biến, mốc năm phát hành, giới hạn thời lượng để giữ đủ lựa chọn phù hợp cho bạn.'
+  );
+  assert.doesNotMatch(
+    critiqueMod.formatRelaxedMessage(['Đã mở rộng năm phát hành từ 2013 trở lại đây', 'secondary']),
+    /Đã nới lỏng nhẹ Đã/
+  );
+
+  assert.equal(typeof critiqueMod.hasActiveCritiqueFilters, 'function');
+  assert.equal(typeof critiqueMod.countActiveCritiqueFilters, 'function');
+  assert.equal(critiqueMod.hasActiveCritiqueFilters!({}), false);
+  assert.equal(critiqueMod.hasActiveCritiqueFilters!({ mood: 'all' }), false);
+  assert.equal(critiqueMod.countActiveCritiqueFilters!({ mood: 'all', genre: 'ALL' }), 0);
+  assert.equal(
+    critiqueMod.hasActiveCritiqueFilters!({
+      maxRuntimeMinutes: 95,
+      minYear: 2018,
+      preferHiddenGem: true,
+      genre: 'Sci-Fi',
+      mood: 'mind-bending',
+    }),
+    true
+  );
+  assert.equal(
+    critiqueMod.countActiveCritiqueFilters!({
+      maxRuntimeMinutes: 95,
+      minYear: 2018,
+      preferHiddenGem: true,
+      genre: 'Sci-Fi',
+      mood: 'mind-bending',
+    }),
+    5
+  );
+
+  const catalogUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/catalogFormat.ts')).href;
+  const catMod = (await import(catalogUrl)) as {
+    CATALOG_GENRES: Array<{ value: string; label: string }>;
+    CATALOG_CATEGORY_TITLES: Record<'all' | 'films' | 'shows', string>;
+    CATALOG_SORT_LABELS: Record<'popular' | 'newest' | 'title', string>;
+    CATALOG_SOURCE_LABELS: Record<'auto' | 'tmdb', string>;
+    normalizeCatalogGenre: (raw?: string | null) => string;
+    getCatalogGenreLabel: (raw?: string | null) => string;
+    clampCatalogPage: (page: number, totalPages: number) => number;
+    formatPaginationSummary: (page: number, totalPages: number) => string;
+  };
+
+  assert.equal(catMod.CATALOG_CATEGORY_TITLES.films, 'Phim lẻ');
+  assert.equal(catMod.CATALOG_CATEGORY_TITLES.shows, 'Phim bộ');
+  assert.equal(catMod.CATALOG_CATEGORY_TITLES.all, 'Danh mục phim');
+  assert.deepEqual(catMod.CATALOG_SORT_LABELS, {
+    popular: 'Phổ biến',
+    newest: 'Mới nhất',
+    title: 'A–Z',
+  });
+  assert.deepEqual(catMod.CATALOG_SOURCE_LABELS, {
+    auto: 'Kho tuyển chọn',
+    tmdb: 'TMDB',
+  });
+  assert.equal(catMod.CATALOG_GENRES[0]?.label, 'Tất cả');
+  assert.equal(catMod.normalizeCatalogGenre('Sci-Fi'), 'SCI-FI');
+  assert.equal(catMod.normalizeCatalogGenre('  drama  '), 'DRAMA');
+  assert.equal(catMod.normalizeCatalogGenre(''), 'ALL');
+  assert.equal(catMod.normalizeCatalogGenre('UnknownGenre'), 'ALL');
+  assert.equal(catMod.getCatalogGenreLabel('SCI-FI'), 'Sci-Fi');
+  assert.equal(catMod.getCatalogGenreLabel('all'), 'Tất cả');
+  assert.equal(catMod.clampCatalogPage(0, 5), 1);
+  assert.equal(catMod.clampCatalogPage(99, 5), 5);
+  assert.equal(catMod.clampCatalogPage(Number.NaN, 0), 1);
+  assert.equal(catMod.formatPaginationSummary(2, 12), 'Trang 2 / 12');
+  assert.equal(catMod.formatPaginationSummary(9, 4), 'Trang 4 / 4');
+});
