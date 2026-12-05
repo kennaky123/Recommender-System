@@ -741,3 +741,222 @@ test('Stage 1 (Final Fix Pass): Hero onWatch resumes TV series episode, CinemaMo
   assert.match(feedSrc, /Vui lòng đăng nhập/);
   assert.match(feedSrc, /onRequireAuth/);
 });
+
+
+test('Stage 2 (Task 4.1): critiqueCopy and catalogFormat handle relaxation dedup, active counts, genre casing, and page clamping', async () => {
+  const critiqueUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/critiqueCopy.ts')).href;
+  const critiqueMod = (await import(critiqueUrl)) as {
+    formatRelaxedMessage: (constraints: string[]) => string;
+    hasActiveCritiqueFilters?: (c: Record<string, unknown>) => boolean;
+    countActiveCritiqueFilters?: (c: Record<string, unknown>) => number;
+  };
+
+  assert.equal(critiqueMod.formatRelaxedMessage([]), '');
+  assert.equal(
+    critiqueMod.formatRelaxedMessage([
+      '  Đã mở rộng thời lượng lên <= 120 phút để có thêm lựa chọn phù hợp  ',
+      'Đã mở rộng   thời lượng lên <= 120 phút để có thêm lựa chọn phù hợp',
+    ]),
+    'Đã mở rộng thời lượng lên <= 120 phút để có thêm lựa chọn phù hợp'
+  );
+  assert.equal(
+    critiqueMod.formatRelaxedMessage(['preferHiddenGem', 'minYear', 'maxRuntime']),
+    'Đã nới lỏng nhẹ ưu tiên phim ít phổ biến, mốc năm phát hành, giới hạn thời lượng để giữ đủ lựa chọn phù hợp cho bạn.'
+  );
+  assert.doesNotMatch(
+    critiqueMod.formatRelaxedMessage(['Đã mở rộng năm phát hành từ 2013 trở lại đây', 'secondary']),
+    /Đã nới lỏng nhẹ Đã/
+  );
+
+  assert.equal(typeof critiqueMod.hasActiveCritiqueFilters, 'function');
+  assert.equal(typeof critiqueMod.countActiveCritiqueFilters, 'function');
+  assert.equal(critiqueMod.hasActiveCritiqueFilters!({}), false);
+  assert.equal(critiqueMod.hasActiveCritiqueFilters!({ mood: 'all' }), false);
+  assert.equal(critiqueMod.countActiveCritiqueFilters!({ mood: 'all', genre: 'ALL' }), 0);
+  assert.equal(
+    critiqueMod.hasActiveCritiqueFilters!({
+      maxRuntimeMinutes: 95,
+      minYear: 2018,
+      preferHiddenGem: true,
+      genre: 'Sci-Fi',
+      mood: 'mind-bending',
+    }),
+    true
+  );
+  assert.equal(
+    critiqueMod.countActiveCritiqueFilters!({
+      maxRuntimeMinutes: 95,
+      minYear: 2018,
+      preferHiddenGem: true,
+      genre: 'Sci-Fi',
+      mood: 'mind-bending',
+    }),
+    5
+  );
+
+  const catalogUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/catalogFormat.ts')).href;
+  const catMod = (await import(catalogUrl)) as {
+    CATALOG_GENRES: Array<{ value: string; label: string }>;
+    CATALOG_CATEGORY_TITLES: Record<'all' | 'films' | 'shows', string>;
+    CATALOG_SORT_LABELS: Record<'popular' | 'newest' | 'title', string>;
+    CATALOG_SOURCE_LABELS: Record<'auto' | 'tmdb', string>;
+    normalizeCatalogGenre: (raw?: string | null) => string;
+    getCatalogGenreLabel: (raw?: string | null) => string;
+    clampCatalogPage: (page: number, totalPages: number) => number;
+    formatPaginationSummary: (page: number, totalPages: number) => string;
+  };
+
+  assert.equal(catMod.CATALOG_CATEGORY_TITLES.films, 'Phim lẻ');
+  assert.equal(catMod.CATALOG_CATEGORY_TITLES.shows, 'Phim bộ');
+  assert.equal(catMod.CATALOG_CATEGORY_TITLES.all, 'Danh mục phim');
+  assert.deepEqual(catMod.CATALOG_SORT_LABELS, {
+    popular: 'Phổ biến',
+    newest: 'Mới nhất',
+    title: 'A–Z',
+  });
+  assert.deepEqual(catMod.CATALOG_SOURCE_LABELS, {
+    auto: 'Kho tuyển chọn',
+    tmdb: 'TMDB',
+  });
+  assert.equal(catMod.CATALOG_GENRES[0]?.label, 'Tất cả');
+  assert.equal(catMod.normalizeCatalogGenre('Sci-Fi'), 'SCI-FI');
+  assert.equal(catMod.normalizeCatalogGenre('  drama  '), 'DRAMA');
+  assert.equal(catMod.normalizeCatalogGenre(''), 'ALL');
+  assert.equal(catMod.normalizeCatalogGenre('UnknownGenre'), 'ALL');
+  assert.equal(catMod.getCatalogGenreLabel('SCI-FI'), 'Sci-Fi');
+  assert.equal(catMod.getCatalogGenreLabel('all'), 'Tất cả');
+  assert.equal(catMod.clampCatalogPage(0, 5), 1);
+  assert.equal(catMod.clampCatalogPage(99, 5), 5);
+  assert.equal(catMod.clampCatalogPage(Number.NaN, 0), 1);
+  assert.equal(catMod.formatPaginationSummary(2, 12), 'Trang 2 / 12');
+  assert.equal(catMod.formatPaginationSummary(9, 4), 'Trang 4 / 4');
+});
+
+
+test('Stage 2 (Task 4.2): CritiqueBar and DiscoverPage implement Obsidian Cinema Critique Dock, 2:3 CinemaMovieCard grid, stale-request guard, and Silent Telemetry', () => {
+  const critiqueSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CritiqueBar.tsx'), 'utf-8');
+  const discoverSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/DiscoverPage.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#373B47|#87899D|#F0EA75|transition-all|ProviderLogo|% MATCH|TINH CHỈNH NHU CẦU XEM NHANH|DISCOVER BY GENRE|CABIN MOOD PRESETS|TOP COMMUNITY RATED|OPEN FULL SEARCH|VIEW FULL CATALOG|\bpl-20\b|\bpl-24\b/i;
+
+  assert.doesNotMatch(critiqueSrc, forbidden, 'Legacy token, transition-all, or banned copy leaked in CritiqueBar.tsx');
+  assert.doesNotMatch(discoverSrc, forbidden, 'Legacy token, transition-all, or banned copy leaked in DiscoverPage.tsx');
+
+  // CritiqueBar: Obsidian Cinema Dock, mobile collapse, Vietnamese chips & amber relaxation banner
+  assert.match(critiqueSrc, /bg-\[#0D0E12\]/);
+  assert.match(critiqueSrc, /rounded-\[12px\]/);
+  assert.match(critiqueSrc, /Tìm phim đúng ý lúc này/);
+  assert.match(critiqueSrc, /Dưới 95 phút/);
+  assert.match(critiqueSrc, /Dưới 120 phút/);
+  assert.match(critiqueSrc, /Từ 2018 trở lại/);
+  assert.match(critiqueSrc, /Từ 2010 trở lại/);
+  assert.match(critiqueSrc, /Ít người biết/);
+  assert.match(critiqueSrc, /MOOD_VI_LABELS/);
+  assert.match(critiqueSrc, /countActiveCritiqueFilters/);
+  assert.match(critiqueSrc, /hasActiveCritiqueFilters/);
+  assert.match(critiqueSrc, /aria-expanded/);
+  assert.match(critiqueSrc, /aria-pressed/);
+  assert.match(critiqueSrc, /bg-\[#E5C158\]\/10/);
+  assert.match(critiqueSrc, /border-\[#E5C158\]\/25/);
+  assert.match(critiqueSrc, /formatRelaxedMessage/);
+
+  // DiscoverPage: 2:3 CinemaMovieCard grid, stale-request guard, error retry & Silent Telemetry
+  assert.match(discoverSrc, /CinemaMovieCard/);
+  assert.match(discoverSrc, /variant="poster"/);
+  assert.match(discoverSrc, /grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6/);
+  assert.match(discoverSrc, /aspect-\[2\/3\]/);
+  assert.match(discoverSrc, /requestSeqRef/);
+  assert.match(discoverSrc, /hover_focus/);
+  assert.match(discoverSrc, /eventType:\s*'click'/);
+  assert.match(discoverSrc, /sessionId:\s*movie\.sessionId/);
+  assert.match(discoverSrc, /impressionId:\s*movie\.impressionId/);
+  assert.match(discoverSrc, /MOOD_VI_LABELS/);
+  assert.match(discoverSrc, /Thử lại/);
+  assert.match(discoverSrc, /Được yêu thích nhất/);
+});
+
+
+test('Stage 2 (Task 4.3): CatalogPage removes HeroPreview and FullCatalogGrid renders 2:3 CinemaMovieCard, single-row filter bar, and Vietnamese pagination', () => {
+  const gridSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/FullCatalogGrid.tsx'), 'utf-8');
+  const catalogSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/CatalogPage.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#373B47|#87899D|#F0EA75|transition-all|ProviderLogo|spacex-card-focused|PGSQL MOVIELENS|FULL API CATALOG|TMDB LIVE|NO TITLES IN THIS FILTER|\bpl-20\b|\bpl-24\b/i;
+
+  assert.doesNotMatch(gridSrc, forbidden, 'Legacy token, transition-all, or banned label leaked in FullCatalogGrid.tsx');
+  assert.doesNotMatch(catalogSrc, forbidden, 'Legacy token or banned pattern leaked in CatalogPage.tsx');
+
+  // CatalogPage drops HeroPreview & MoodFilterBar, normalizes genre & wires quick-play telemetry
+  assert.doesNotMatch(catalogSrc, /HeroPreview|MoodFilterBar/);
+  assert.match(catalogSrc, /FullCatalogGrid/);
+  assert.match(catalogSrc, /normalizeCatalogGenre/);
+  assert.match(catalogSrc, /onChangeMood/);
+  assert.match(catalogSrc, /onResetAllFilters/);
+  assert.match(catalogSrc, /onQuickPlay/);
+  assert.match(catalogSrc, /eventType:\s*'click'/);
+
+  // FullCatalogGrid: compact header, single-row filter bar, 2:3 grid, resettable empty state, pagination
+  assert.match(gridSrc, /CATALOG_CATEGORY_TITLES/);
+  assert.match(gridSrc, /CATALOG_GENRES/);
+  assert.match(gridSrc, /CATALOG_SORT_LABELS/);
+  assert.match(gridSrc, /CATALOG_SOURCE_LABELS/);
+  assert.match(gridSrc, /MOOD_VI_LABELS/);
+  assert.match(gridSrc, /normalizeCatalogGenre/);
+  assert.match(gridSrc, /clampCatalogPage/);
+  assert.match(gridSrc, /formatPaginationSummary/);
+  assert.match(gridSrc, /CinemaMovieCard/);
+  assert.match(gridSrc, /variant="poster"/);
+  assert.match(gridSrc, /grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6/);
+  assert.match(gridSrc, /aspect-\[2\/3\]/);
+  assert.match(gridSrc, /Đặt lại bộ lọc/);
+  assert.match(gridSrc, /Không thể tải danh mục lúc này/);
+  assert.match(gridSrc, /Trước/);
+  assert.match(gridSrc, /Sau/);
+});
+
+
+test('Stage 2 (Final Fix Pass): DiscoverPage clears stale critiqueResult on filter switch, CritiqueBar allows mid-flight reset, and FullCatalogGrid clamps out-of-range page', async () => {
+  // 1. CritiqueBar must NOT disable Đặt lại while isLoading so mid-flight reset works
+  const critiqueSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CritiqueBar.tsx'), 'utf-8');
+  assert.doesNotMatch(
+    critiqueSrc,
+    /disabled=\{isLoading\}/,
+    'CritiqueBar Đặt lại button must stay enabled during in-flight requests'
+  );
+
+  // 2. DiscoverPage must clear previous critiqueResult on new non-empty critique and must not gate critiqueError on critiqueItems.length === 0
+  const discoverSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/DiscoverPage.tsx'), 'utf-8');
+  assert.match(
+    discoverSrc,
+    /const handleApplyCritique[\s\S]*?setCritiqueError\(null\);\s*setCritiqueResult\(null\);/,
+    'handleApplyCritique must clear previous critiqueResult before starting a new filter request'
+  );
+  assert.doesNotMatch(
+    discoverSrc,
+    /critiqueError\s*&&\s*critiqueItems\.length\s*===\s*0/,
+    'critiqueError must not be suppressed when stale critiqueItems exist'
+  );
+
+  // 3. catalogFormat + FullCatalogGrid out-of-range page clamping (?page=999)
+  const catalogUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/catalogFormat.ts')).href;
+  const catMod = (await import(catalogUrl)) as {
+    sanitizeRequestedCatalogPage?: (rawPage?: number | null) => number;
+    isOutOfRangeCatalogPage?: (requestedPage: number, totalPages: number, total: number) => boolean;
+  };
+  assert.equal(typeof catMod.sanitizeRequestedCatalogPage, 'function');
+  assert.equal(typeof catMod.isOutOfRangeCatalogPage, 'function');
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(0), 1);
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(-5), 1);
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(Number.NaN), 1);
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(999), 999);
+  assert.equal(catMod.isOutOfRangeCatalogPage!(999, 5, 100), true);
+  assert.equal(catMod.isOutOfRangeCatalogPage!(5, 5, 100), false);
+  assert.equal(catMod.isOutOfRangeCatalogPage!(999, 1, 0), false);
+
+  const gridSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/FullCatalogGrid.tsx'), 'utf-8');
+  assert.match(gridSrc, /sanitizeRequestedCatalogPage/);
+  assert.match(gridSrc, /isOutOfRangeCatalogPage/);
+  assert.match(gridSrc, /isPlaceholderData/);
+  assert.match(gridSrc, /Đến trang cuối/);
+});
