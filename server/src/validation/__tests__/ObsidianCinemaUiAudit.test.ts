@@ -875,3 +875,42 @@ test('Stage 2 (Task 4.2): CritiqueBar and DiscoverPage implement Obsidian Cinema
   assert.match(discoverSrc, /Thử lại/);
   assert.match(discoverSrc, /Được yêu thích nhất/);
 });
+
+
+test('Stage 2 (Task 4.3): CatalogPage removes HeroPreview and FullCatalogGrid renders 2:3 CinemaMovieCard, single-row filter bar, and Vietnamese pagination', () => {
+  const gridSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/FullCatalogGrid.tsx'), 'utf-8');
+  const catalogSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/CatalogPage.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#373B47|#87899D|#F0EA75|transition-all|ProviderLogo|spacex-card-focused|PGSQL MOVIELENS|FULL API CATALOG|TMDB LIVE|NO TITLES IN THIS FILTER|\bpl-20\b|\bpl-24\b/i;
+
+  assert.doesNotMatch(gridSrc, forbidden, 'Legacy token, transition-all, or banned label leaked in FullCatalogGrid.tsx');
+  assert.doesNotMatch(catalogSrc, forbidden, 'Legacy token or banned pattern leaked in CatalogPage.tsx');
+
+  // CatalogPage drops HeroPreview & MoodFilterBar, normalizes genre & wires quick-play telemetry
+  assert.doesNotMatch(catalogSrc, /HeroPreview|MoodFilterBar/);
+  assert.match(catalogSrc, /FullCatalogGrid/);
+  assert.match(catalogSrc, /normalizeCatalogGenre/);
+  assert.match(catalogSrc, /onChangeMood/);
+  assert.match(catalogSrc, /onResetAllFilters/);
+  assert.match(catalogSrc, /onQuickPlay/);
+  assert.match(catalogSrc, /eventType:\s*'click'/);
+
+  // FullCatalogGrid: compact header, single-row filter bar, 2:3 grid, resettable empty state, pagination
+  assert.match(gridSrc, /CATALOG_CATEGORY_TITLES/);
+  assert.match(gridSrc, /CATALOG_GENRES/);
+  assert.match(gridSrc, /CATALOG_SORT_LABELS/);
+  assert.match(gridSrc, /CATALOG_SOURCE_LABELS/);
+  assert.match(gridSrc, /MOOD_VI_LABELS/);
+  assert.match(gridSrc, /normalizeCatalogGenre/);
+  assert.match(gridSrc, /clampCatalogPage/);
+  assert.match(gridSrc, /formatPaginationSummary/);
+  assert.match(gridSrc, /CinemaMovieCard/);
+  assert.match(gridSrc, /variant="poster"/);
+  assert.match(gridSrc, /grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6/);
+  assert.match(gridSrc, /aspect-\[2\/3\]/);
+  assert.match(gridSrc, /Đặt lại bộ lọc/);
+  assert.match(gridSrc, /Không thể tải danh mục lúc này/);
+  assert.match(gridSrc, /Trước/);
+  assert.match(gridSrc, /Sau/);
+});

@@ -1,13 +1,21 @@
 import React, { useState } from 'react';
-import { ChevronLeft, ChevronRight, Database, Globe } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { CinemaMovieCard } from '@/components/CinemaMovieCard';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/context/AuthContext';
 import { useFullCatalogQuery } from '@/hooks/useVodQueries';
+import {
+  CATALOG_CATEGORY_TITLES,
+  CATALOG_GENRES,
+  CATALOG_SORT_LABELS,
+  CATALOG_SOURCE_LABELS,
+  clampCatalogPage,
+  formatPaginationSummary,
+  normalizeCatalogGenre,
+} from '@/lib/catalogFormat';
+import { MOOD_VI_LABELS } from '@/lib/cinemaFormat';
 import { CatalogSort, MoodTag, RecommendedMovie } from '@/types';
-import { ProviderLogo } from './ProviderLogo';
 
 export interface CatalogFilterState {
   genre: string;
@@ -16,7 +24,7 @@ export interface CatalogFilterState {
   source: 'auto' | 'tmdb';
 }
 
-interface FullCatalogGridProps {
+export interface FullCatalogGridProps {
   category: 'all' | 'films' | 'shows';
   activeMood: MoodTag;
   focusedId: number | null;
@@ -26,23 +34,24 @@ interface FullCatalogGridProps {
   page?: number;
   source?: 'auto' | 'tmdb';
   onChangeFilters?: (next: CatalogFilterState) => void;
+  onChangeMood?: (mood: MoodTag) => void;
+  onResetAllFilters?: () => void;
   onFocusItem: (movie: RecommendedMovie) => void;
   onSelectItem: (movie: RecommendedMovie) => void;
+  onQuickPlay?: (movie: RecommendedMovie) => void;
 }
 
-const GENRES = [
-  'ALL',
-  'SCI-FI',
-  'ACTION',
-  'DRAMA',
-  'ADVENTURE',
-  'COMEDY',
-  'THRILLER',
-  'ANIMATION',
-  'HORROR',
-  'ROMANCE',
-  'CRIME',
+const CATALOG_MOODS: MoodTag[] = [
+  'all',
+  'intense',
+  'dramatic',
+  'mind-bending',
+  'epic',
+  'fun',
+  'calm',
 ];
+
+const CATALOG_SORTS: CatalogSort[] = ['popular', 'newest', 'title'];
 
 export const FullCatalogGrid: React.FC<FullCatalogGridProps> = ({
   category,
@@ -54,38 +63,42 @@ export const FullCatalogGrid: React.FC<FullCatalogGridProps> = ({
   page: controlledPage,
   source: controlledSource,
   onChangeFilters,
+  onChangeMood,
+  onResetAllFilters,
   onFocusItem,
   onSelectItem,
+  onQuickPlay,
 }) => {
   const [localGenre, setLocalGenre] = useState('ALL');
   const [localSort, setLocalSort] = useState<CatalogSort>('popular');
   const [localSource, setLocalSource] = useState<'auto' | 'tmdb'>('auto');
   const [localPage, setLocalPage] = useState(1);
 
-  const genre = controlledGenre ?? localGenre;
+  const genre = normalizeCatalogGenre(controlledGenre ?? localGenre);
   const sort = controlledSort ?? localSort;
   const source = controlledSource ?? localSource;
-  const page = controlledPage ?? localPage;
+  const rawPage = controlledPage ?? localPage;
 
   const { activeUserId } = useAuth();
-  const { data, isPending, isFetching } = useFullCatalogQuery({
-    userId: activeUserId,
-    category,
-    genre,
-    mood: activeMood,
-    sort,
-    page,
-    source,
-  });
+  const { data, isPending, isFetching, isError, error, refetch } =
+    useFullCatalogQuery({
+      userId: activeUserId,
+      category,
+      genre,
+      mood: activeMood,
+      sort,
+      page: rawPage,
+      source,
+    });
 
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
-  const totalPages = data?.totalPages ?? 1;
-  const activeSource = data?.source ?? 'postgres';
+  const totalPages = Math.max(1, data?.totalPages ?? 1);
+  const page = clampCatalogPage(rawPage, totalPages);
 
   const updateFilters = (patch: Partial<CatalogFilterState>) => {
     const next: CatalogFilterState = {
-      genre: patch.genre ?? genre,
+      genre: normalizeCatalogGenre(patch.genre ?? genre),
       sort: patch.sort ?? sort,
       source: patch.source ?? source,
       page: patch.page ?? page,
@@ -100,188 +113,200 @@ export const FullCatalogGrid: React.FC<FullCatalogGridProps> = ({
     }
   };
 
+  const goToPage = (nextPage: number) => {
+    updateFilters({ page: clampCatalogPage(nextPage, totalPages) });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleResetFilters = () => {
+    if (onResetAllFilters) {
+      onResetAllFilters();
+      return;
+    }
+    updateFilters({ genre: 'ALL', sort: 'popular', source: 'auto', page: 1 });
+    onChangeMood?.('all');
+  };
+
   return (
-    <section className="relative z-10 pl-20 lg:pl-24 pr-8 pb-12">
-      {/* Header & Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#373B47] pb-4 mb-5">
-        <div>
-          <h2 className="text-[14px] font-bold uppercase tracking-[0.08em] text-white">
-            FULL API CATALOG —{' '}
-            {category === 'films'
-              ? 'FILMS'
-              : category === 'shows'
-              ? 'TV SHOWS'
-              : 'ALL TITLES'}
-          </h2>
-          <p className="text-[11px] uppercase tracking-[0.1em] text-[#87899D] mt-0.5 tabular-nums">
-            {total.toLocaleString()} TITLES AVAILABLE • PAGE {page} / {totalPages} •
-            SOURCE:{' '}
-            <span className="text-[#F0EA75]">{activeSource.toUpperCase()}</span>
-            {isFetching && !isPending ? ' • SYNCING...' : ''}
-          </p>
+    <section className="relative z-10 pt-24 px-4 sm:px-[clamp(20px,4vw,56px)] pb-14 space-y-6">
+      <header>
+        <h1 className="font-display text-[26px] sm:text-[32px] font-bold tracking-[-0.025em] text-[#F4F1EA]">
+          {CATALOG_CATEGORY_TITLES[category]}
+        </h1>
+        <p className="text-[13px] text-[#A3A6B1] mt-1 tabular-nums">
+          {total.toLocaleString('vi-VN')} phim
+          {isFetching && !isPending ? ' · Đang cập nhật...' : ''}
+        </p>
+      </header>
+
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-white/[0.08] pb-4">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 min-w-0">
+          {CATALOG_GENRES.map((g) => {
+            const active = genre === g.value;
+            return (
+              <button
+                key={g.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => updateFilters({ genre: g.value, page: 1 })}
+                className={`rounded-full px-3.5 py-1.5 text-[13px] font-medium border shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA] ${
+                  active
+                    ? 'bg-[#F4F1EA] text-[#070709] border-[#F4F1EA]'
+                    : 'bg-white/[0.04] text-[#A3A6B1] border-white/[0.08] hover:border-white/[0.22] hover:text-[#F4F1EA]'
+                }`}
+              >
+                {g.label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {tmdbEnabled && (
-            <div className="flex items-center border border-[#373B47] rounded-[2px] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => updateFilters({ source: 'auto', page: 1 })}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider cursor-pointer ${
-                  source === 'auto'
-                    ? 'bg-white text-[#0F1429]'
-                    : 'text-[#B8C0D4] hover:text-white'
-                }`}
-              >
-                <Database size={12} />
-                <span>PGSQL MOVIELENS</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => updateFilters({ source: 'tmdb', page: 1 })}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider cursor-pointer ${
-                  source === 'tmdb'
-                    ? 'bg-white text-[#0F1429]'
-                    : 'text-[#B8C0D4] hover:text-white'
-                }`}
-              >
-                <Globe size={12} />
-                <span>TMDB LIVE</span>
-              </button>
-            </div>
-          )}
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+          <select
+            value={activeMood}
+            onChange={(e) => onChangeMood?.(e.target.value as MoodTag)}
+            aria-label="Lọc theo tâm trạng"
+            className="bg-[#0D0E12] border border-white/[0.08] rounded-full px-3.5 h-9 text-[13px] text-[#F4F1EA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA] cursor-pointer"
+          >
+            {CATALOG_MOODS.map((m) => (
+              <option key={m} value={m} className="bg-[#0D0E12] text-[#F4F1EA]">
+                Tâm trạng: {MOOD_VI_LABELS[m]}
+              </option>
+            ))}
+          </select>
 
           <select
             value={sort}
             onChange={(e) =>
               updateFilters({ sort: e.target.value as CatalogSort, page: 1 })
             }
-            aria-label="Sort catalog"
-            className="h-8 px-3 bg-[#060914] border border-[#373B47] rounded-[2px] text-[11px] font-bold uppercase tracking-wider text-white focus:outline-none focus:border-white cursor-pointer"
+            aria-label="Sắp xếp danh mục"
+            className="bg-[#0D0E12] border border-white/[0.08] rounded-full px-3.5 h-9 text-[13px] text-[#F4F1EA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA] cursor-pointer"
           >
-            <option value="popular">SORT: MOST RATED</option>
-            <option value="newest">SORT: NEWEST</option>
-            <option value="title">SORT: A - Z</option>
+            {CATALOG_SORTS.map((s) => (
+              <option key={s} value={s} className="bg-[#0D0E12] text-[#F4F1EA]">
+                {CATALOG_SORT_LABELS[s]}
+              </option>
+            ))}
           </select>
+
+          {tmdbEnabled && (
+            <div className="inline-flex items-center p-0.5 rounded-full border border-white/[0.08] bg-[#0D0E12]">
+              {(['auto', 'tmdb'] as const).map((srcKey) => {
+                const active = source === srcKey;
+                return (
+                  <button
+                    key={srcKey}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => updateFilters({ source: srcKey, page: 1 })}
+                    className={`px-3 py-1 rounded-full text-[12px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA] ${
+                      active
+                        ? 'bg-[#F4F1EA] text-[#070709]'
+                        : 'text-[#A3A6B1] hover:text-[#F4F1EA]'
+                    }`}
+                  >
+                    {CATALOG_SOURCE_LABELS[srcKey]}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Genre Pills */}
-      <div className="flex flex-wrap items-center gap-2 mb-6">
-        {GENRES.map((g) => (
-          <Button
-            key={g}
-            type="button"
-            variant={genre === g ? 'default' : 'secondary'}
-            size="sm"
-            onClick={() => updateFilters({ genre: g, page: 1 })}
-            className="h-7 rounded-[2px]"
-          >
-            {g}
-          </Button>
-        ))}
-      </div>
-
-      {/* Grid */}
       {isPending && !data ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
           {Array.from({ length: 12 }).map((_, idx) => (
-            <Skeleton key={idx} className="aspect-video" />
+            <div key={idx} className="space-y-2">
+              <Skeleton className="aspect-[2/3] w-full rounded-[8px]" />
+              <Skeleton className="h-3.5 w-3/4 rounded-[6px]" />
+              <Skeleton className="h-3 w-1/2 rounded-[6px]" />
+            </div>
           ))}
         </div>
-      ) : items.length === 0 ? (
-        <Card className="p-8 max-w-lg">
-          <p className="text-[14px] font-bold uppercase text-white">
-            NO TITLES IN THIS FILTER
-          </p>
-          <p className="text-[12px] text-[#B8C0D4] mt-1">
-            Try switching genre back to ALL or changing mood filter.
-          </p>
-        </Card>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {items.map((movie) => {
-            const isFocused = focusedId === movie.id;
-            return (
-              <button
-                key={`${movie.mediaType}-${movie.tmdbId}-${movie.id}`}
-                type="button"
-                onMouseEnter={() => onFocusItem(movie)}
-                onFocus={() => onFocusItem(movie)}
-                onClick={() => onSelectItem(movie)}
-                className={`group relative aspect-video rounded-[6px] overflow-hidden bg-[#131A35] text-left transition-all cursor-pointer focus:outline-none ${
-                  isFocused
-                    ? 'spacex-card-focused scale-[1.015]'
-                    : 'opacity-92 hover:opacity-100'
-                }`}
-              >
-                <img
-                  src={movie.backdropUrl}
-                  alt={movie.title}
-                  loading="lazy"
-                  onError={(e) => {
-                    e.currentTarget.src = '/backdrops/interstellar.jpg';
-                  }}
-                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                />
-                <div
-                  className="absolute inset-0 pointer-events-none"
-                  style={{
-                    background:
-                      'linear-gradient(180deg, rgba(10,14,28,0.45) 0%, rgba(10,14,28,0) 40%, rgba(8,12,24,0.92) 100%)',
-                  }}
-                />
-                <div className="absolute top-2.5 left-3 pointer-events-none">
-                  <ProviderLogo provider={movie.provider} size="sm" />
-                </div>
-                <Badge
-                  variant="gold"
-                  className="absolute top-2.5 right-3 px-1.5 text-[9px]"
-                >
-                  {movie.resolution}
-                </Badge>
-                <div className="absolute bottom-2.5 left-3 right-3 pointer-events-none">
-                  <div className="text-[13px] font-bold uppercase text-white line-clamp-1">
-                    {movie.title}
-                  </div>
-                  <div className="text-[10px] text-[#B8C0D4] mt-0.5">
-                    {movie.year} • {movie.genres.slice(0, 2).join(' / ')}
-                    {movie.ratingCount > 0 ? ` • ${movie.communityRating}★` : ''}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Pagination Bar */}
-      {totalPages > 1 && (
-        <div className="mt-8 flex items-center justify-between gap-4 border-t border-[#373B47] pt-5">
+      ) : isError && !data ? (
+        <div className="rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-6 max-w-lg space-y-3">
+          <div>
+            <p className="font-display text-[16px] font-semibold text-[#F4F1EA]">
+              Không thể tải danh mục lúc này
+            </p>
+            <p className="text-[13px] text-[#A3A6B1] mt-1">
+              {error instanceof Error
+                ? error.message
+                : 'Đã có sự cố kết nối khi tải danh sách phim.'}
+            </p>
+          </div>
           <Button
             type="button"
             variant="secondary"
-            disabled={page <= 1}
-            onClick={() => updateFilters({ page: Math.max(1, page - 1) })}
+            size="sm"
+            onClick={() => void refetch()}
           >
-            <ChevronLeft size={14} strokeWidth={2.2} />
-            <span>PREVIOUS</span>
+            Thử lại
+          </Button>
+        </div>
+      ) : items.length === 0 ? (
+        <div className="rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-6 max-w-lg space-y-3">
+          <div>
+            <p className="font-display text-[16px] font-semibold text-[#F4F1EA]">
+              Không tìm thấy phim phù hợp
+            </p>
+            <p className="text-[13px] text-[#A3A6B1] mt-1">
+              Thử bỏ bớt bộ lọc thể loại hoặc chọn lại tâm trạng khác.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={handleResetFilters}
+          >
+            Đặt lại bộ lọc
+          </Button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+          {items.map((movie) => (
+            <CinemaMovieCard
+              key={`${movie.mediaType}-${movie.tmdbId}-${movie.id}`}
+              movie={movie}
+              variant="poster"
+              isFocused={focusedId === movie.id}
+              onFocus={onFocusItem}
+              onSelect={onSelectItem}
+              onQuickPlay={onQuickPlay}
+            />
+          ))}
+        </div>
+      )}
+
+      {totalPages > 1 && (
+        <div className="mt-10 pt-6 border-t border-white/[0.08] flex items-center justify-between gap-4">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={page <= 1}
+            onClick={() => goToPage(page - 1)}
+          >
+            <ChevronLeft size={15} />
+            <span>Trước</span>
           </Button>
 
-          <div className="text-[12px] font-bold uppercase tracking-widest text-[#C8D0E0] tabular-nums">
-            PAGE {page} OF {totalPages}
+          <div className="text-[13px] font-medium text-[#A3A6B1] tabular-nums">
+            {formatPaginationSummary(page, totalPages)}
           </div>
 
           <Button
             type="button"
             variant="secondary"
+            size="sm"
             disabled={page >= totalPages}
-            onClick={() =>
-              updateFilters({ page: Math.min(totalPages, page + 1) })
-            }
+            onClick={() => goToPage(page + 1)}
           >
-            <span>NEXT</span>
-            <ChevronRight size={14} strokeWidth={2.2} />
+            <span>Sau</span>
+            <ChevronRight size={15} />
           </Button>
         </div>
       )}
