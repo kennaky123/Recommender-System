@@ -69,9 +69,9 @@ export const DiscoverPage: React.FC = () => {
       const seq = ++requestSeqRef.current;
       setActiveCritique(next);
       setCritiqueError(null);
+      setCritiqueResult(null);
 
       if (!hasActiveCritiqueFilters(next)) {
-        setCritiqueResult(null);
         critiqueMutation.reset();
         return;
       }
@@ -204,7 +204,7 @@ export const DiscoverPage: React.FC = () => {
             )}
           </div>
 
-          {critiqueMutation.isPending && critiqueItems.length === 0 ? (
+          {critiqueMutation.isPending ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
               {Array.from({ length: 6 }).map((_, i) => (
                 <div key={i} className="space-y-2">
@@ -213,7 +213,7 @@ export const DiscoverPage: React.FC = () => {
                 </div>
               ))}
             </div>
-          ) : critiqueError && critiqueItems.length === 0 ? (
+          ) : critiqueError ? (
             <div className="rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-5 flex flex-wrap items-center justify-between gap-4">
               <div>
                 <p className="text-[14px] font-semibold text-[#F4F1EA]">

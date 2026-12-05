@@ -48,6 +48,22 @@ export function getCatalogGenreLabel(raw?: string | null): string {
   return CATALOG_GENRES.find((item) => item.value === value)?.label ?? 'Tất cả';
 }
 
+export function sanitizeRequestedCatalogPage(rawPage?: number | null): number {
+  return typeof rawPage === 'number' && Number.isFinite(rawPage) && rawPage >= 1
+    ? Math.trunc(rawPage)
+    : 1;
+}
+
+export function isOutOfRangeCatalogPage(
+  requestedPage: number,
+  totalPages: number,
+  total: number
+): boolean {
+  const safeTotalPages =
+    Number.isFinite(totalPages) && totalPages >= 1 ? Math.trunc(totalPages) : 1;
+  return total > 0 && requestedPage > safeTotalPages;
+}
+
 export function clampCatalogPage(page: number, totalPages: number): number {
   const safeTotal =
     Number.isFinite(totalPages) && totalPages >= 1 ? Math.trunc(totalPages) : 1;

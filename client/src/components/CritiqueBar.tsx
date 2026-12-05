@@ -64,7 +64,10 @@ export const CritiqueBar: React.FC<CritiqueBarProps> = ({
     }`;
 
   return (
-    <section className="rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-4 sm:p-5 space-y-4">
+    <section
+      aria-busy={isLoading}
+      className="rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-4 sm:p-5 space-y-4"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-[17px] sm:text-[18px] font-semibold tracking-[-0.015em] text-[#F4F1EA] flex items-center gap-2">
@@ -99,7 +102,6 @@ export const CritiqueBar: React.FC<CritiqueBarProps> = ({
               variant="outline"
               size="sm"
               onClick={onReset}
-              disabled={isLoading}
             >
               <RotateCcw size={13} />
               <span>Đặt lại</span>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { CinemaMovieCard } from '@/components/CinemaMovieCard';
 import { Button } from '@/components/ui/button';
@@ -12,7 +12,9 @@ import {
   CATALOG_SOURCE_LABELS,
   clampCatalogPage,
   formatPaginationSummary,
+  isOutOfRangeCatalogPage,
   normalizeCatalogGenre,
+  sanitizeRequestedCatalogPage,
 } from '@/lib/catalogFormat';
 import { MOOD_VI_LABELS } from '@/lib/cinemaFormat';
 import { CatalogSort, MoodTag, RecommendedMovie } from '@/types';
@@ -77,41 +79,64 @@ export const FullCatalogGrid: React.FC<FullCatalogGridProps> = ({
   const genre = normalizeCatalogGenre(controlledGenre ?? localGenre);
   const sort = controlledSort ?? localSort;
   const source = controlledSource ?? localSource;
-  const rawPage = controlledPage ?? localPage;
+  const safeRequestedPage = sanitizeRequestedCatalogPage(
+    controlledPage ?? localPage
+  );
 
   const { activeUserId } = useAuth();
-  const { data, isPending, isFetching, isError, error, refetch } =
-    useFullCatalogQuery({
-      userId: activeUserId,
-      category,
-      genre,
-      mood: activeMood,
-      sort,
-      page: rawPage,
-      source,
-    });
+  const {
+    data,
+    isPending,
+    isFetching,
+    isPlaceholderData,
+    isError,
+    error,
+    refetch,
+  } = useFullCatalogQuery({
+    userId: activeUserId,
+    category,
+    genre,
+    mood: activeMood,
+    sort,
+    page: safeRequestedPage,
+    source,
+  });
 
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, data?.totalPages ?? 1);
-  const page = clampCatalogPage(rawPage, totalPages);
+  const page = clampCatalogPage(safeRequestedPage, totalPages);
+  const isPageOutOfRange = isOutOfRangeCatalogPage(
+    safeRequestedPage,
+    totalPages,
+    total
+  );
 
-  const updateFilters = (patch: Partial<CatalogFilterState>) => {
-    const next: CatalogFilterState = {
-      genre: normalizeCatalogGenre(patch.genre ?? genre),
-      sort: patch.sort ?? sort,
-      source: patch.source ?? source,
-      page: patch.page ?? page,
-    };
-    if (onChangeFilters) {
-      onChangeFilters(next);
-    } else {
-      setLocalGenre(next.genre);
-      setLocalSort(next.sort);
-      setLocalSource(next.source);
-      setLocalPage(next.page);
+  const updateFilters = useCallback(
+    (patch: Partial<CatalogFilterState>) => {
+      const next: CatalogFilterState = {
+        genre: normalizeCatalogGenre(patch.genre ?? genre),
+        sort: patch.sort ?? sort,
+        source: patch.source ?? source,
+        page: patch.page ?? page,
+      };
+      if (onChangeFilters) {
+        onChangeFilters(next);
+      } else {
+        setLocalGenre(next.genre);
+        setLocalSort(next.sort);
+        setLocalSource(next.source);
+        setLocalPage(next.page);
+      }
+    },
+    [genre, onChangeFilters, page, sort, source]
+  );
+
+  useEffect(() => {
+    if (data && !isPlaceholderData && !isFetching && isPageOutOfRange) {
+      updateFilters({ page: totalPages });
     }
-  };
+  }, [data, isFetching, isPageOutOfRange, isPlaceholderData, totalPages, updateFilters]);
 
   const goToPage = (nextPage: number) => {
     updateFilters({ page: clampCatalogPage(nextPage, totalPages) });
@@ -244,6 +269,25 @@ export const FullCatalogGrid: React.FC<FullCatalogGridProps> = ({
             onClick={() => void refetch()}
           >
             Thử lại
+          </Button>
+        </div>
+      ) : items.length === 0 && total > 0 ? (
+        <div className="rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-6 max-w-lg space-y-3">
+          <div>
+            <p className="font-display text-[16px] font-semibold text-[#F4F1EA]">
+              Đang chuyển về trang cuối...
+            </p>
+            <p className="text-[13px] text-[#A3A6B1] mt-1">
+              Số trang yêu cầu vượt quá tổng số trang hiện có.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => goToPage(totalPages)}
+          >
+            Đến trang cuối
           </Button>
         </div>
       ) : items.length === 0 ? (

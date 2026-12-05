@@ -914,3 +914,49 @@ test('Stage 2 (Task 4.3): CatalogPage removes HeroPreview and FullCatalogGrid re
   assert.match(gridSrc, /Trước/);
   assert.match(gridSrc, /Sau/);
 });
+
+
+test('Stage 2 (Final Fix Pass): DiscoverPage clears stale critiqueResult on filter switch, CritiqueBar allows mid-flight reset, and FullCatalogGrid clamps out-of-range page', async () => {
+  // 1. CritiqueBar must NOT disable Đặt lại while isLoading so mid-flight reset works
+  const critiqueSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CritiqueBar.tsx'), 'utf-8');
+  assert.doesNotMatch(
+    critiqueSrc,
+    /disabled=\{isLoading\}/,
+    'CritiqueBar Đặt lại button must stay enabled during in-flight requests'
+  );
+
+  // 2. DiscoverPage must clear previous critiqueResult on new non-empty critique and must not gate critiqueError on critiqueItems.length === 0
+  const discoverSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/DiscoverPage.tsx'), 'utf-8');
+  assert.match(
+    discoverSrc,
+    /const handleApplyCritique[\s\S]*?setCritiqueError\(null\);\s*setCritiqueResult\(null\);/,
+    'handleApplyCritique must clear previous critiqueResult before starting a new filter request'
+  );
+  assert.doesNotMatch(
+    discoverSrc,
+    /critiqueError\s*&&\s*critiqueItems\.length\s*===\s*0/,
+    'critiqueError must not be suppressed when stale critiqueItems exist'
+  );
+
+  // 3. catalogFormat + FullCatalogGrid out-of-range page clamping (?page=999)
+  const catalogUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/catalogFormat.ts')).href;
+  const catMod = (await import(catalogUrl)) as {
+    sanitizeRequestedCatalogPage?: (rawPage?: number | null) => number;
+    isOutOfRangeCatalogPage?: (requestedPage: number, totalPages: number, total: number) => boolean;
+  };
+  assert.equal(typeof catMod.sanitizeRequestedCatalogPage, 'function');
+  assert.equal(typeof catMod.isOutOfRangeCatalogPage, 'function');
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(0), 1);
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(-5), 1);
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(Number.NaN), 1);
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(999), 999);
+  assert.equal(catMod.isOutOfRangeCatalogPage!(999, 5, 100), true);
+  assert.equal(catMod.isOutOfRangeCatalogPage!(5, 5, 100), false);
+  assert.equal(catMod.isOutOfRangeCatalogPage!(999, 1, 0), false);
+
+  const gridSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/FullCatalogGrid.tsx'), 'utf-8');
+  assert.match(gridSrc, /sanitizeRequestedCatalogPage/);
+  assert.match(gridSrc, /isOutOfRangeCatalogPage/);
+  assert.match(gridSrc, /isPlaceholderData/);
+  assert.match(gridSrc, /Đến trang cuối/);
+});
