@@ -831,3 +831,47 @@ test('Stage 2 (Task 4.1): critiqueCopy and catalogFormat handle relaxation dedup
   assert.equal(catMod.formatPaginationSummary(2, 12), 'Trang 2 / 12');
   assert.equal(catMod.formatPaginationSummary(9, 4), 'Trang 4 / 4');
 });
+
+
+test('Stage 2 (Task 4.2): CritiqueBar and DiscoverPage implement Obsidian Cinema Critique Dock, 2:3 CinemaMovieCard grid, stale-request guard, and Silent Telemetry', () => {
+  const critiqueSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CritiqueBar.tsx'), 'utf-8');
+  const discoverSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/DiscoverPage.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#373B47|#87899D|#F0EA75|transition-all|ProviderLogo|% MATCH|TINH CHỈNH NHU CẦU XEM NHANH|DISCOVER BY GENRE|CABIN MOOD PRESETS|TOP COMMUNITY RATED|OPEN FULL SEARCH|VIEW FULL CATALOG|\bpl-20\b|\bpl-24\b/i;
+
+  assert.doesNotMatch(critiqueSrc, forbidden, 'Legacy token, transition-all, or banned copy leaked in CritiqueBar.tsx');
+  assert.doesNotMatch(discoverSrc, forbidden, 'Legacy token, transition-all, or banned copy leaked in DiscoverPage.tsx');
+
+  // CritiqueBar: Obsidian Cinema Dock, mobile collapse, Vietnamese chips & amber relaxation banner
+  assert.match(critiqueSrc, /bg-\[#0D0E12\]/);
+  assert.match(critiqueSrc, /rounded-\[12px\]/);
+  assert.match(critiqueSrc, /Tìm phim đúng ý lúc này/);
+  assert.match(critiqueSrc, /Dưới 95 phút/);
+  assert.match(critiqueSrc, /Dưới 120 phút/);
+  assert.match(critiqueSrc, /Từ 2018 trở lại/);
+  assert.match(critiqueSrc, /Từ 2010 trở lại/);
+  assert.match(critiqueSrc, /Ít người biết/);
+  assert.match(critiqueSrc, /MOOD_VI_LABELS/);
+  assert.match(critiqueSrc, /countActiveCritiqueFilters/);
+  assert.match(critiqueSrc, /hasActiveCritiqueFilters/);
+  assert.match(critiqueSrc, /aria-expanded/);
+  assert.match(critiqueSrc, /aria-pressed/);
+  assert.match(critiqueSrc, /bg-\[#E5C158\]\/10/);
+  assert.match(critiqueSrc, /border-\[#E5C158\]\/25/);
+  assert.match(critiqueSrc, /formatRelaxedMessage/);
+
+  // DiscoverPage: 2:3 CinemaMovieCard grid, stale-request guard, error retry & Silent Telemetry
+  assert.match(discoverSrc, /CinemaMovieCard/);
+  assert.match(discoverSrc, /variant="poster"/);
+  assert.match(discoverSrc, /grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6/);
+  assert.match(discoverSrc, /aspect-\[2\/3\]/);
+  assert.match(discoverSrc, /requestSeqRef/);
+  assert.match(discoverSrc, /hover_focus/);
+  assert.match(discoverSrc, /eventType:\s*'click'/);
+  assert.match(discoverSrc, /sessionId:\s*movie\.sessionId/);
+  assert.match(discoverSrc, /impressionId:\s*movie\.impressionId/);
+  assert.match(discoverSrc, /MOOD_VI_LABELS/);
+  assert.match(discoverSrc, /Thử lại/);
+  assert.match(discoverSrc, /Được yêu thích nhất/);
+});
