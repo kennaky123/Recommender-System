@@ -990,3 +990,33 @@ test('Stage 3 (Task 5.1): detailPlayerFormat handles TMDB leak sanitization, saf
     durationSeconds: 1200,
   });
 });
+
+
+test('Stage 3 (Task 5.2): MovieDetailPage uses 62vh backdrop, 2:3 poster anchor, 65/35 synopsis & 1-5 star rating card, Phim tương tự row, and zero telemetry jargon', () => {
+  const movieDetailSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/MovieDetailPage.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060911|#373B47|#87899D|#F0EA75|transition-all|ProviderLogo|TITLE TELEMETRY|MISSION BRIEFING|SIMILAR TITLES — HYBRID AI|TMDB ID|TITLE NOT FOUND|movie telemetry|\bpl-20\b|\bpl-24\b/i;
+
+  assert.doesNotMatch(movieDetailSrc, forbidden, 'Legacy token, transition-all, or banned label leaked in MovieDetailPage.tsx');
+
+  assert.match(movieDetailSrc, /min-h-\[62vh\]/);
+  assert.match(movieDetailSrc, /aspect-\[2\/3\]/);
+  assert.match(movieDetailSrc, /object-\[50%_20%\]/);
+  assert.match(movieDetailSrc, /resolveCinemaImage/);
+  assert.match(movieDetailSrc, /applyImageFallbackOnce/);
+  assert.match(movieDetailSrc, /mergeDetailMovie/);
+  assert.match(movieDetailSrc, /formatDetailMetaParts/);
+  assert.match(movieDetailSrc, /DEVICE_SHORT_LABELS/);
+  assert.match(movieDetailSrc, /MOOD_VI_LABELS/);
+  assert.match(movieDetailSrc, /lg:grid-cols-\[1\.85fr_1fr\]/);
+  assert.match(movieDetailSrc, /Nội dung phim/);
+  assert.match(movieDetailSrc, /Đánh giá của bạn/);
+  assert.match(movieDetailSrc, /#E5C158/);
+  assert.match(movieDetailSrc, /Phim tương tự/);
+  assert.match(movieDetailSrc, /cardVariant="poster"/);
+  assert.match(movieDetailSrc, /hover_focus/);
+  assert.match(movieDetailSrc, /eventType:\s*'click'/);
+  assert.match(movieDetailSrc, /Không tìm thấy bộ phim này/);
+  assert.doesNotMatch(movieDetailSrc, /HeroPreview/);
+});
