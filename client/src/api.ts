@@ -167,7 +167,7 @@ export async function fetchMovieById(
   return {
     ...data.movie,
     matchScore: data.movie.matchScore ?? 92,
-    matchReason: data.movie.matchReason ?? `TMDB #${data.movie.tmdbId}`,
+    matchReason: data.movie.matchReason ?? '',
     inMyList: data.movie.inMyList ?? false,
     communityRating: data.movie.communityRating ?? 4.5,
     ratingCount: data.movie.ratingCount ?? 0,
