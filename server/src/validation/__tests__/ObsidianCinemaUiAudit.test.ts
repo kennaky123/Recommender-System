@@ -741,3 +741,252 @@ test('Stage 1 (Final Fix Pass): Hero onWatch resumes TV series episode, CinemaMo
   assert.match(feedSrc, /Vui lòng đăng nhập/);
   assert.match(feedSrc, /onRequireAuth/);
 });
+
+
+test('Stage 3 (Task 5.1): detailPlayerFormat handles TMDB leak sanitization, safe detail merge, season/episode resume, VidLink URLs, and strict origin postMessage parsing', async () => {
+  const apiSrc = fs.readFileSync(path.join(CLIENT_SRC, 'api.ts'), 'utf-8');
+  assert.doesNotMatch(
+    apiSrc,
+    /matchReason:\s*data\.movie\.matchReason\s*\?\?\s*`TMDB #/,
+    'fetchMovieById must not fabricate TMDB #id as user-facing matchReason'
+  );
+
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/detailPlayerFormat.ts')).href;
+  const dp = (await import(modUrl)) as {
+    VIDLINK_ORIGIN: string;
+    PLAYER_HUD_IDLE_MS: number;
+    PLAYER_PROGRESS_SAVED_NOTICE: string;
+    sanitizeMatchReason: (reason?: string | null) => string;
+    mergeDetailMovie: (
+      cached: Record<string, unknown> | undefined,
+      fetched: Record<string, unknown> | undefined,
+      inMyListFromFeed?: boolean
+    ) => Record<string, unknown> | null;
+    formatDetailMetaParts: (movie: {
+      year: number;
+      runtimeMinutes: number;
+      ageRating: string;
+      resolution: string;
+      communityRating: number;
+      ratingCount: number;
+      mediaType: 'movie' | 'tv';
+      seasonsCount?: number;
+    }) => string[];
+    resolveActiveSeason: (
+      requestedSeason: number | undefined,
+      seasonsCount?: number,
+      episodes?: Array<{ season: number }>
+    ) => number;
+    resolveInitialSeriesEpisode: (
+      episodes: Array<{
+        season: number;
+        episode: number;
+        title: string;
+        runtimeMinutes: number;
+        synopsis: string;
+        backdropUrl: string;
+      }> | undefined,
+      activeSeason: number,
+      lastSeason?: number,
+      lastEpisode?: number
+    ) => { season: number; episode: number; title: string } | null;
+    buildVidLinkEmbedUrl: (
+      movie: { mediaType: 'movie' | 'tv'; tmdbId: number },
+      season?: number,
+      episode?: number
+    ) => string;
+    buildTrailerEmbedUrl: (
+      movie: { mediaType: 'movie' | 'tv'; tmdbId: number; trailerYoutubeId?: string | null },
+      season?: number,
+      episode?: number
+    ) => string;
+    parseVidLinkProgressMessage: (
+      origin: string,
+      data: unknown,
+      fallbackDurationSec: number,
+      fallbackSeason: number,
+      fallbackEpisode: number
+    ) => { watchedSeconds: number; durationSeconds: number; season: number; episode: number } | null;
+    computeSimulatedProgress: (
+      currentPercent: number | undefined,
+      runtimeMinutes: number
+    ) => { nextPercent: number; watchedSeconds: number; durationSeconds: number };
+  };
+
+  assert.equal(dp.VIDLINK_ORIGIN, 'https://vidlink.pro');
+  assert.equal(dp.PLAYER_HUD_IDLE_MS, 3000);
+  assert.equal(dp.PLAYER_PROGRESS_SAVED_NOTICE, 'Đã lưu tiến độ xem');
+
+  // Review Focus #2: sanitizeMatchReason strips synthetic TMDB #id fallback
+  assert.equal(dp.sanitizeMatchReason('TMDB #157336'), '');
+  assert.equal(dp.sanitizeMatchReason('  tmdb #42  '), '');
+  assert.equal(
+    dp.sanitizeMatchReason('  Vì bạn đánh giá cao Interstellar (Sci-Fi)  '),
+    'Vì bạn đánh giá cao Interstellar (Sci-Fi)'
+  );
+  assert.equal(dp.sanitizeMatchReason(null), '');
+
+  // Review Focus #2: mergeDetailMovie preserves personalized state from cachedFromFeed
+  const merged = dp.mergeDetailMovie(
+    {
+      id: 7,
+      title: 'Interstellar',
+      backdropUrl: 'https://cdn.test/cached.jpg',
+      matchReason: 'Vì bạn đánh giá cao Arrival',
+      inMyList: true,
+      userRating: 5,
+      progressPercent: 42,
+      lastSeason: 1,
+      lastEpisode: 1,
+      sessionId: 'sess-1',
+      impressionId: 99,
+      communityRating: 4.8,
+      ratingCount: 320,
+      episodes: [],
+    },
+    {
+      id: 7,
+      title: 'Interstellar',
+      backdropUrl: '/backdrops/interstellar.jpg',
+      matchReason: 'TMDB #157336',
+      inMyList: false,
+      userRating: undefined,
+      communityRating: 4.5,
+      ratingCount: 0,
+      synopsis: 'Full synopsis from DB',
+      episodes: [{ season: 1, episode: 1, title: 'Pilot', runtimeMinutes: 50, synopsis: '', backdropUrl: '' }],
+    },
+    false
+  );
+  assert.ok(merged);
+  assert.equal(merged.inMyList, true);
+  assert.equal(merged.userRating, 5);
+  assert.equal(merged.progressPercent, 42);
+  assert.equal(merged.matchReason, 'Vì bạn đánh giá cao Arrival');
+  assert.equal(merged.sessionId, 'sess-1');
+  assert.equal(merged.impressionId, 99);
+  assert.equal(merged.backdropUrl, 'https://cdn.test/cached.jpg');
+  assert.equal(merged.communityRating, 4.8);
+  assert.equal(merged.ratingCount, 320);
+  assert.equal(merged.synopsis, 'Full synopsis from DB');
+  assert.equal(dp.mergeDetailMovie(undefined, undefined), null);
+
+  // formatDetailMetaParts
+  assert.deepEqual(
+    dp.formatDetailMetaParts({
+      year: 2024,
+      runtimeMinutes: 166,
+      ageRating: '13+',
+      resolution: '8K',
+      communityRating: 4.74,
+      ratingCount: 250,
+      mediaType: 'movie',
+    }),
+    ['2024', '166 phút', '13+', '8K', '★ 4.7']
+  );
+  assert.deepEqual(
+    dp.formatDetailMetaParts({
+      year: 2022,
+      runtimeMinutes: 55,
+      ageRating: '16+',
+      resolution: '4K',
+      communityRating: 0,
+      ratingCount: 0,
+      mediaType: 'tv',
+      seasonsCount: 2,
+    }),
+    ['2022', '2 mùa', '55 phút/tập', '16+', '4K']
+  );
+
+  // Review Focus #3: season clamping & resume episode selection
+  const eps = [
+    { season: 1, episode: 1, title: 'E1', runtimeMinutes: 48, synopsis: '', backdropUrl: '' },
+    { season: 1, episode: 2, title: 'E2', runtimeMinutes: 52, synopsis: '', backdropUrl: '' },
+    { season: 2, episode: 1, title: 'S2E1', runtimeMinutes: 55, synopsis: '', backdropUrl: '' },
+    { season: 2, episode: 3, title: 'S2E3', runtimeMinutes: 60, synopsis: '', backdropUrl: '' },
+  ];
+  assert.equal(dp.resolveActiveSeason(99, 2, eps), 2);
+  assert.equal(dp.resolveActiveSeason(0, 2, eps), 1);
+  assert.equal(dp.resolveActiveSeason(Number.NaN, 3, []), 1);
+  assert.equal(dp.resolveInitialSeriesEpisode(eps, 2, 2, 3)?.title, 'S2E3');
+  assert.equal(dp.resolveInitialSeriesEpisode(eps, 1, 2, 3)?.title, 'E1');
+  assert.equal(dp.resolveInitialSeriesEpisode([], 1, 1, 1), null);
+
+  // VidLink Obsidian Cinema params & Trailer URL
+  assert.equal(
+    dp.buildVidLinkEmbedUrl({ mediaType: 'movie', tmdbId: 157336 }),
+    'https://vidlink.pro/movie/157336?primaryColor=F4F1EA&secondaryColor=070709&iconColor=F4F1EA&autoplay=true'
+  );
+  assert.equal(
+    dp.buildVidLinkEmbedUrl({ mediaType: 'tv', tmdbId: 1396 }, 2, 4),
+    'https://vidlink.pro/tv/1396/2/4?primaryColor=F4F1EA&secondaryColor=070709&iconColor=F4F1EA&autoplay=true'
+  );
+  assert.equal(
+    dp.buildTrailerEmbedUrl({ mediaType: 'movie', tmdbId: 157336, trailerYoutubeId: 'zSWdZVtXT7E' }),
+    'https://www.youtube.com/embed/zSWdZVtXT7E?autoplay=1&rel=0'
+  );
+  assert.equal(
+    dp.buildTrailerEmbedUrl({ mediaType: 'movie', tmdbId: 157336, trailerYoutubeId: '  ' }),
+    'https://vidlink.pro/movie/157336?primaryColor=F4F1EA&secondaryColor=070709&iconColor=F4F1EA&autoplay=true'
+  );
+
+  // Review Focus #1: strict origin check & safe payload validation
+  assert.equal(
+    dp.parseVidLinkProgressMessage(
+      'https://evil.example',
+      { type: 'MEDIA_DATA', data: { progress: { watched: 120, duration: 3600 } } },
+      3600,
+      1,
+      1
+    ),
+    null
+  );
+  assert.equal(
+    dp.parseVidLinkProgressMessage(
+      'https://vidlink.pro',
+      { type: 'OTHER_EVENT', data: { progress: { watched: 120, duration: 3600 } } },
+      3600,
+      1,
+      1
+    ),
+    null
+  );
+  assert.equal(
+    dp.parseVidLinkProgressMessage(
+      'https://vidlink.pro',
+      { type: 'MEDIA_DATA', data: { progress: { watched: -5, duration: 0 } } },
+      0,
+      1,
+      1
+    ),
+    null
+  );
+  assert.deepEqual(
+    dp.parseVidLinkProgressMessage(
+      'https://vidlink.pro',
+      {
+        type: 'MEDIA_DATA',
+        data: {
+          progress: { watched: 900, duration: 3600 },
+          last_season_watched: 2,
+          last_episode_watched: 5,
+        },
+      },
+      3000,
+      1,
+      1
+    ),
+    { watchedSeconds: 900, durationSeconds: 3600, season: 2, episode: 5 }
+  );
+
+  assert.deepEqual(dp.computeSimulatedProgress(15, 100), {
+    nextPercent: 40,
+    watchedSeconds: 2400,
+    durationSeconds: 6000,
+  });
+  assert.deepEqual(dp.computeSimulatedProgress(85, 10), {
+    nextPercent: 95,
+    watchedSeconds: 1140,
+    durationSeconds: 1200,
+  });
+});
