@@ -1055,3 +1055,35 @@ test('Stage 3 (Task 5.3): SeriesDetailPage and SeriesEpisodesPanel render 62vh h
   assert.match(episodesSrc, /#E5C158/);
   assert.match(episodesSrc, /Phát Mùa/);
 });
+
+
+test('Stage 3 (Task 5.4): VidLinkPlayerModal enforces blackout #000000 theater, 3000ms auto-hide HUD with hover/focus pause & wake strip, Obsidian VidLink params, and zero telemetry jargon', () => {
+  const playerSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/VidLinkPlayerModal.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060911|#373B47|#87899D|#F0EA75|transition-all|TELEMETRY SYNCED TO RECOMMENDATION ENGINE|IMPLICIT FEEDBACK LISTENER|HYBRID AI PREFERENCES|STREAM ENDPOINT|TMDB ID|SYNC \+25% PROGRESS|CLOSE \(ESC\)/i;
+
+  assert.doesNotMatch(playerSrc, forbidden, 'Legacy token, transition-all, or banned telemetry copy leaked in VidLinkPlayerModal.tsx');
+
+  // Blackout theater + Obsidian VidLink helpers
+  assert.match(playerSrc, /bg-black/);
+  assert.match(playerSrc, /buildVidLinkEmbedUrl/);
+  assert.match(playerSrc, /buildTrailerEmbedUrl/);
+  assert.match(playerSrc, /parseVidLinkProgressMessage/);
+  assert.match(playerSrc, /computeSimulatedProgress/);
+  assert.match(playerSrc, /PLAYER_HUD_IDLE_MS/);
+  assert.match(playerSrc, /PLAYER_PROGRESS_SAVED_NOTICE/);
+  assert.match(playerSrc, /DEVICE_SHORT_LABELS/);
+
+  // Review Focus #1 & #4: HUD auto-hide, hover/focus pause, top wake zone, mobile-accessible sync & play_start telemetry
+  assert.match(playerSrc, /Quay lại/);
+  assert.match(playerSrc, /Đồng bộ \+25%/);
+  assert.doesNotMatch(playerSrc, /hidden sm:inline-flex[\s\S]{0,200}Đồng bộ \+25%/);
+  assert.match(playerSrc, /onMouseEnter/);
+  assert.match(playerSrc, /onMouseLeave/);
+  assert.match(playerSrc, /onFocusCapture/);
+  assert.match(playerSrc, /onBlurCapture/);
+  assert.match(playerSrc, /play_start/);
+  assert.match(playerSrc, /sessionId:\s*movie\.sessionId/);
+  assert.match(playerSrc, /impressionId:\s*movie\.impressionId/);
+});
