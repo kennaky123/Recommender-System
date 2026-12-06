@@ -1087,3 +1087,66 @@ test('Stage 3 (Task 5.4): VidLinkPlayerModal enforces blackout #000000 theater, 
   assert.match(playerSrc, /sessionId:\s*movie\.sessionId/);
   assert.match(playerSrc, /impressionId:\s*movie\.impressionId/);
 });
+
+
+test('Stage 3 (Final Fix Pass): sanitizeMatchReason strips TMDB LIVE leaks, seriesRoute keeps omitted season undefined, and parseVidLinkProgressMessage rejects invalid watched values', async () => {
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/detailPlayerFormat.ts')).href;
+  const dp = (await import(modUrl)) as {
+    sanitizeMatchReason: (reason?: string | null) => string;
+    parseVidLinkProgressMessage: (
+      origin: string,
+      data: unknown,
+      fallbackDurationSec: number,
+      fallbackSeason: number,
+      fallbackEpisode: number
+    ) => { watchedSeconds: number; durationSeconds: number; season: number; episode: number } | null;
+  };
+
+  // Important #1: TMDB LIVE • #<id> and variants from CatalogService / ensureMovieInDb
+  assert.equal(dp.sanitizeMatchReason('TMDB LIVE • #157336'), '');
+  assert.equal(dp.sanitizeMatchReason('TMDB - #42'), '');
+  assert.equal(
+    dp.sanitizeMatchReason('Phù hợp với gu Sci-Fi bạn đã chọn'),
+    'Phù hợp với gu Sci-Fi bạn đã chọn'
+  );
+
+  // Important #2: seriesRoute.validateSearch must preserve omitted season as undefined so SeriesDetailPage resumes lastSeason
+  const routerSrc = fs.readFileSync(path.join(CLIENT_SRC, 'router.tsx'), 'utf-8');
+  const seriesRouteBlockMatch = routerSrc.match(/const seriesRoute = createRoute\(\{[\s\S]*?\}\);/);
+  assert.ok(seriesRouteBlockMatch, 'Could not locate seriesRoute in client/src/router.tsx');
+  assert.match(
+    seriesRouteBlockMatch[0],
+    /validateSearch:\s*\(search:\s*Record<string,\s*unknown>\):\s*\{\s*season\?:\s*number\s*\}/
+  );
+  assert.doesNotMatch(
+    seriesRouteBlockMatch[0],
+    /:\s*1\s*,?\s*\}/,
+    'seriesRoute.validateSearch must not coerce omitted ?season= to 1'
+  );
+
+  // Important #3: reject missing/NaN/boolean/empty/negative progress.watched while keeping valid watched: 0
+  for (const badWatched of [undefined, null, Number.NaN, '', '   ', false, true, -5]) {
+    assert.equal(
+      dp.parseVidLinkProgressMessage(
+        'https://vidlink.pro',
+        { type: 'MEDIA_DATA', data: { progress: { watched: badWatched, duration: 3600 } } },
+        3600,
+        1,
+        1
+      ),
+      null,
+      `Expected null for invalid watched=${String(badWatched)}`
+    );
+  }
+
+  assert.deepEqual(
+    dp.parseVidLinkProgressMessage(
+      'https://vidlink.pro',
+      { type: 'MEDIA_DATA', data: { progress: { watched: 0, duration: 3600 } } },
+      3600,
+      1,
+      1
+    ),
+    { watchedSeconds: 0, durationSeconds: 3600, season: 1, episode: 1 }
+  );
+});

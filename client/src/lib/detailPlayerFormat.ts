@@ -19,7 +19,7 @@ export interface SimulatedProgressResult {
 
 export function sanitizeMatchReason(reason?: string | null): string {
   const trimmed = reason?.trim() ?? '';
-  if (!trimmed || /^TMDB\s*#\d+$/i.test(trimmed)) {
+  if (!trimmed || /^TMDB\b.*#\d+$/i.test(trimmed)) {
     return '';
   }
   return trimmed;
@@ -254,9 +254,20 @@ export function parseVidLinkProgressMessage(
     return null;
   }
 
+  if (
+    progress.watched === undefined ||
+    progress.watched === null ||
+    typeof progress.watched === 'boolean' ||
+    (typeof progress.watched === 'string' && progress.watched.trim() === '')
+  ) {
+    return null;
+  }
+
   const rawWatched = Number(progress.watched);
-  const watchedSeconds =
-    Number.isFinite(rawWatched) && rawWatched >= 0 ? rawWatched : 0;
+  if (!Number.isFinite(rawWatched) || rawWatched < 0) {
+    return null;
+  }
+  const watchedSeconds = rawWatched;
 
   const rawDuration = Number(progress.duration);
   const fallbackDuration =
