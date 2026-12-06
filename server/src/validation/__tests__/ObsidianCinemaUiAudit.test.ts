@@ -1020,3 +1020,38 @@ test('Stage 3 (Task 5.2): MovieDetailPage uses 62vh backdrop, 2:3 poster anchor,
   assert.match(movieDetailSrc, /Không tìm thấy bộ phim này/);
   assert.doesNotMatch(movieDetailSrc, /HeroPreview/);
 });
+
+
+test('Stage 3 (Task 5.3): SeriesDetailPage and SeriesEpisodesPanel render 62vh header, resume CTA Phát Mùa X · Tập Y, pill Mùa tabs, 16:9 episode cards with progress, and Not Found state', () => {
+  const seriesDetailSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/SeriesDetailPage.tsx'), 'utf-8');
+  const episodesSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/SeriesEpisodesPanel.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060911|#373B47|#87899D|#F0EA75|transition-all|spacex-card-focused|BACK TO ROWS|SEASON\s*\{s\}|\bpl-20\b|\bpl-24\b/i;
+
+  assert.doesNotMatch(seriesDetailSrc, forbidden, 'Legacy token, transition-all, or banned label leaked in SeriesDetailPage.tsx');
+  assert.doesNotMatch(episodesSrc, forbidden, 'Legacy token, transition-all, or banned label leaked in SeriesEpisodesPanel.tsx');
+
+  // SeriesDetailPage: consistent 62vh + 2:3 header, resume CTA, Not Found & Similar telemetry
+  assert.match(seriesDetailSrc, /min-h-\[62vh\]/);
+  assert.match(seriesDetailSrc, /aspect-\[2\/3\]/);
+  assert.match(seriesDetailSrc, /mergeDetailMovie/);
+  assert.match(seriesDetailSrc, /resolveActiveSeason/);
+  assert.match(seriesDetailSrc, /resolveInitialSeriesEpisode/);
+  assert.match(seriesDetailSrc, /Phát Mùa/);
+  assert.match(seriesDetailSrc, /Không tìm thấy phim bộ này/);
+  assert.match(seriesDetailSrc, /Phim tương tự/);
+  assert.match(seriesDetailSrc, /hover_focus/);
+  assert.doesNotMatch(seriesDetailSrc, /HeroPreview/);
+
+  // SeriesEpisodesPanel: pill Mùa tabs, horizontal 16:9 episode cards, fallback & progress bar
+  assert.match(episodesSrc, /Mùa\s*\{s\}|Mùa /);
+  assert.match(episodesSrc, /aspect-video/);
+  assert.match(episodesSrc, /resolveCinemaImage/);
+  assert.match(episodesSrc, /applyImageFallbackOnce/);
+  assert.match(episodesSrc, /clampWatchProgress/);
+  assert.match(episodesSrc, /h-\[3px\]/);
+  assert.match(episodesSrc, /tabular-nums/);
+  assert.match(episodesSrc, /#E5C158/);
+  assert.match(episodesSrc, /Phát Mùa/);
+});
