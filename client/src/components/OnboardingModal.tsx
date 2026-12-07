@@ -1,8 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Check, Sparkles, Star } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Star } from 'lucide-react';
 import { completeOnboarding } from '@/api';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -14,10 +13,25 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/context/AuthContext';
 import { useOnboardingCandidatesQuery } from '@/hooks/useVodQueries';
+import {
+  applyImageFallbackOnce,
+  MOOD_VI_LABELS,
+  resolveCinemaImage,
+} from '@/lib/cinemaFormat';
 import { vodQueryKeys } from '@/lib/queryClient';
+import {
+  buildOnboardingSubmitPayload,
+  canAdvanceOnboardingStep,
+  canCompleteOnboarding,
+  canSkipOnboarding,
+  ONBOARDING_MIN_GENRES,
+  ONBOARDING_STEPS,
+  type OnboardingStep,
+} from '@/lib/secondaryPagesHelpers';
+import { cn } from '@/lib/utils';
 import { setAuthUser } from '@/store/redux/authSlice';
 import { useAppDispatch } from '@/store/redux/hooks';
-import { MoodTag } from '@/types';
+import type { MoodTag } from '@/types';
 
 const FALLBACK_GENRES = [
   'Sci-Fi',
@@ -39,15 +53,6 @@ const FALLBACK_MOODS: MoodTag[] = [
   'calm',
 ];
 
-const MOOD_LABELS: Record<Exclude<MoodTag, 'all'>, string> = {
-  'mind-bending': 'Xoắn não & Bí ẩn',
-  epic: 'Hoành tráng',
-  intense: 'Kịch tính cao',
-  dramatic: 'Chiều sâu cảm xúc',
-  fun: 'Vui tươi & Nhẹ nhàng',
-  calm: 'Thư giãn',
-};
-
 interface OnboardingModalProps {
   open: boolean;
   onClose: () => void;
@@ -62,18 +67,32 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const { user } = useAuth();
   const { data, isPending } = useOnboardingCandidatesQuery(open);
 
+  const [step, setStep] = useState<OnboardingStep>(1);
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
-  const [selectedMood, setSelectedMood] = useState<MoodTag | null>(null);
+  const [selectedMood, setSelectedMood] = useState<Exclude<
+    MoodTag,
+    'all'
+  > | null>(null);
   const [ratingsByMovie, setRatingsByMovie] = useState<Record<number, number>>(
     {}
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setStep(1);
+      setErrorMessage(null);
+    }
+  }, [open]);
 
   const availableGenres = data?.availableGenres ?? FALLBACK_GENRES;
   const availableMoods = (data?.availableMoods ?? FALLBACK_MOODS).filter(
     (m): m is Exclude<MoodTag, 'all'> => m !== 'all'
   );
   const candidates = data?.candidates ?? [];
+
+  const currentStepConfig =
+    ONBOARDING_STEPS.find((s) => s.step === step) ?? ONBOARDING_STEPS[0];
 
   const ratedCount = useMemo(
     () => Object.keys(ratingsByMovie).length,
@@ -92,6 +111,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       );
       queryClient.invalidateQueries({
         queryKey: vodQueryKeys.recommendationsRoot(),
+      });
+      queryClient.invalidateQueries({
+        queryKey: vodQueryKeys.userProfileRoot(),
       });
       queryClient.invalidateQueries({ queryKey: vodQueryKeys.authMe() });
       onClose();
@@ -124,258 +146,404 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     });
   };
 
-  const handleComplete = () => {
-    if (selectedGenres.length < 2) {
-      setErrorMessage('Hãy chọn ít nhất 2 thể loại yêu thích để bắt đầu.');
-      return;
-    }
-    const ratings = Object.entries(ratingsByMovie).map(([id, rating]) => ({
-      movieId: Number(id),
-      rating,
-    }));
-    completeMutation.mutate({
-      skipped: false,
-      preferredGenres: selectedGenres,
-      preferredMoods: selectedMood ? [selectedMood] : [],
-      ratings,
-    });
+  const handleSkip = () => {
+    if (!canSkipOnboarding(completeMutation.isPending)) return;
+    setErrorMessage(null);
+    completeMutation.mutate(
+      buildOnboardingSubmitPayload({
+        skipped: true,
+        selectedGenres: [],
+        selectedMood: null,
+        ratingsByMovie: {},
+      })
+    );
   };
 
-  const handleSkip = () => {
-    completeMutation.mutate({
-      skipped: true,
-      preferredGenres: [],
-      preferredMoods: [],
-      ratings: [],
-    });
+  const handleNext = () => {
+    if (
+      step === 1 &&
+      !canAdvanceOnboardingStep(1, selectedGenres.length)
+    ) {
+      setErrorMessage(
+        `Hãy chọn ít nhất ${ONBOARDING_MIN_GENRES} thể loại yêu thích để tiếp tục.`
+      );
+      return;
+    }
+    setErrorMessage(null);
+    if (step === 1) setStep(2);
+    else if (step === 2) setStep(3);
+  };
+
+  const handleBack = () => {
+    setErrorMessage(null);
+    if (step === 3) setStep(2);
+    else if (step === 2) setStep(1);
+  };
+
+  const handleComplete = () => {
+    if (selectedGenres.length < ONBOARDING_MIN_GENRES) {
+      setErrorMessage(
+        `Hãy chọn ít nhất ${ONBOARDING_MIN_GENRES} thể loại yêu thích để bắt đầu.`
+      );
+      setStep(1);
+      return;
+    }
+    if (!canCompleteOnboarding(selectedGenres.length, completeMutation.isPending)) {
+      return;
+    }
+    setErrorMessage(null);
+    completeMutation.mutate(
+      buildOnboardingSubmitPayload({
+        skipped: false,
+        selectedGenres,
+        selectedMood,
+        ratingsByMovie,
+      })
+    );
   };
 
   return (
-    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && handleSkip()}>
-      <DialogContent className="bg-[#04060D]/85 backdrop-blur-sm items-center justify-center p-4 overflow-y-auto">
-        <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-[6px] border border-[#373B47] bg-[#0B1023] p-6 sm:p-8 shadow-2xl space-y-6">
-          <DialogHeader>
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2 text-[#F0EA75] text-[11px] font-bold uppercase tracking-[0.14em]">
-                <Sparkles size={14} />
-                <span>CHÀO MỪNG LÊN TÀU SPACE-X VOD</span>
+    <Dialog
+      open={open}
+      onOpenChange={(isOpen) => {
+        if (!isOpen && canSkipOnboarding(completeMutation.isPending)) {
+          handleSkip();
+        }
+      }}
+    >
+      <DialogContent className="bg-[#070709]/85 backdrop-blur-sm items-center justify-center p-4 overflow-y-auto">
+        <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-6 sm:p-8 shadow-2xl space-y-6">
+          <DialogHeader className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* 3-step Progress Dots */}
+              <div
+                aria-label="Tiến trình thiết lập"
+                className="flex items-center gap-2"
+              >
+                {ONBOARDING_STEPS.map((item, idx) => {
+                  const isCurrent = item.step === step;
+                  const isPast = item.step < step;
+                  return (
+                    <React.Fragment key={item.step}>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'w-6 h-6 rounded-full border text-[12px] font-semibold tabular-nums inline-flex items-center justify-center transition-colors',
+                            isCurrent
+                              ? 'bg-[#F4F1EA] text-[#070709] border-[#F4F1EA]'
+                              : isPast
+                                ? 'bg-[#E5C158]/20 text-[#E5C158] border-[#E5C158]/50'
+                                : 'bg-[#070709] text-[#A3A6B1] border-white/20'
+                          )}
+                        >
+                          {isPast ? <Check size={12} strokeWidth={2.5} /> : item.step}
+                        </span>
+                        <span
+                          className={cn(
+                            'text-[12px] font-medium hidden sm:inline',
+                            isCurrent
+                              ? 'text-[#F4F1EA]'
+                              : isPast
+                                ? 'text-[#E5C158]'
+                                : 'text-[#6A6D78]'
+                          )}
+                        >
+                          {item.label}
+                        </span>
+                      </div>
+                      {idx < ONBOARDING_STEPS.length - 1 && (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'w-5 h-[1px]',
+                            isPast ? 'bg-[#E5C158]/50' : 'bg-white/20'
+                          )}
+                        />
+                      )}
+                    </React.Fragment>
+                  );
+                })}
               </div>
+
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={completeMutation.isPending}
+                disabled={!canSkipOnboarding(completeMutation.isPending)}
                 onClick={handleSkip}
-                className="text-[#87899D] hover:text-white"
+                className="text-[#A3A6B1] hover:text-[#F4F1EA]"
               >
                 Bỏ qua lúc này
               </Button>
             </div>
-            <DialogTitle className="text-[20px] sm:text-[22px] tracking-[0.04em] pt-1">
-              Cá nhân hóa kho phim theo gu của bạn
-            </DialogTitle>
-            <DialogDescription className="text-[13px] text-[#B8C0D4]">
-              Chọn ít nhất 2 thể loại yêu thích, tâm trạng ưa thích và chấm nhanh
-              3–5 bộ phim quen thuộc để trang chủ gợi ý chuẩn ngay từ lần đầu.
-            </DialogDescription>
+
+            <div className="space-y-1.5">
+              <DialogTitle className="font-display text-[22px] sm:text-[26px] font-bold tracking-[-0.02em] text-[#F4F1EA]">
+                {currentStepConfig.title}
+              </DialogTitle>
+              <DialogDescription className="text-[14px] text-[#A3A6B1] leading-relaxed">
+                {currentStepConfig.description}
+              </DialogDescription>
+            </div>
           </DialogHeader>
 
           {/* Step 1: Genres */}
-          <section className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-[12px] font-bold uppercase tracking-[0.1em] text-white">
-                1. Chọn thể loại yêu thích (tối thiểu 2)
-              </h3>
-              <span className="text-[11px] text-[#F0EA75] font-semibold">
-                Đã chọn {selectedGenres.length}
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {availableGenres.map((genre) => {
-                const active = selectedGenres.includes(genre);
-                return (
-                  <button
-                    key={genre}
-                    type="button"
-                    onClick={() => toggleGenre(genre)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[3px] border text-[12px] font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? 'border-[#F0EA75] bg-[#F0EA75] text-[#0B1023]'
-                        : 'border-[#373B47] bg-[#060914] text-[#C8D0E0] hover:border-white hover:text-white'
-                    }`}
-                  >
-                    {active && <Check size={13} strokeWidth={2.5} />}
-                    <span>{genre}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Step 2: Mood */}
-          <section className="space-y-2.5">
-            <h3 className="text-[12px] font-bold uppercase tracking-[0.1em] text-white">
-              2. Nhịp phim yêu thích hôm nay (tùy chọn)
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              {availableMoods.map((mood) => {
-                const active = selectedMood === mood;
-                return (
-                  <button
-                    key={mood}
-                    type="button"
-                    onClick={() => setSelectedMood(active ? null : mood)}
-                    className={`px-3.5 py-1.5 rounded-[3px] border text-[12px] font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? 'border-[#F0EA75] bg-[#F0EA75]/15 text-[#F0EA75]'
-                        : 'border-[#373B47] bg-[#060914] text-[#C8D0E0] hover:border-white hover:text-white'
-                    }`}
-                  >
-                    {MOOD_LABELS[mood] ?? mood}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Step 3: Quick Rate 3-5 Movies */}
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-[12px] font-bold uppercase tracking-[0.1em] text-white">
-                3. Chấm điểm nhanh 3–5 phim bạn đã xem
-              </h3>
-              <span className="text-[11px] text-[#B8C0D4]">
-                Đã chấm {ratedCount} phim
-              </span>
-            </div>
-
-            {isPending ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {Array.from({ length: 6 }).map((_, i) => (
-                  <Skeleton key={i} className="h-36 rounded-[4px]" />
-                ))}
+          {step === 1 && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between text-[13px]">
+                <span className="text-[#A3A6B1]">
+                  Chọn các thể loại bạn thích xem nhất
+                </span>
+                <span
+                  className={cn(
+                    'tabular-nums font-medium',
+                    selectedGenres.length >= ONBOARDING_MIN_GENRES
+                      ? 'text-[#E5C158]'
+                      : 'text-[#A3A6B1]'
+                  )}
+                >
+                  Đã chọn {selectedGenres.length} (tối thiểu {ONBOARDING_MIN_GENRES})
+                </span>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {candidates.map((movie) => {
-                  const userStars = ratingsByMovie[movie.id] ?? 0;
+              <div className="flex flex-wrap gap-2.5">
+                {availableGenres.map((genre) => {
+                  const active = selectedGenres.includes(genre);
                   return (
-                    <div
-                      key={movie.id}
-                      className={`rounded-[4px] border overflow-hidden bg-[#060914] transition-colors ${
-                        userStars > 0
-                          ? 'border-[#F0EA75]'
-                          : 'border-[#373B47]/80'
-                      }`}
+                    <button
+                      key={genre}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => toggleGenre(genre)}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 px-4 py-2 rounded-full border text-[13px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]',
+                        active
+                          ? 'border-[#F4F1EA] bg-[#F4F1EA] text-[#070709]'
+                          : 'border-white/[0.08] bg-[#070709] text-[#A3A6B1] hover:border-white/[0.22] hover:text-[#F4F1EA]'
+                      )}
                     >
-                      <div className="relative aspect-video bg-[#131A35]">
-                        <img
-                          src={movie.backdropUrl}
-                          alt={movie.title}
-                          loading="lazy"
-                          onError={(e) => {
-                            e.currentTarget.src = '/backdrops/interstellar.jpg';
-                          }}
-                          className="w-full h-full object-cover"
-                        />
-                        <div
-                          className="absolute inset-0"
-                          style={{
-                            background:
-                              'linear-gradient(180deg, rgba(6,9,20,0.15) 0%, rgba(6,9,20,0.92) 100%)',
-                          }}
-                        />
-                        <div className="absolute bottom-2 left-2.5 right-2.5">
-                          <div className="text-[12px] font-bold text-white line-clamp-1">
-                            {movie.title}
-                          </div>
-                          <div className="flex items-center gap-1.5 text-[10px] text-[#B8C0D4] mt-0.5">
-                            <span>{movie.year}</span>
-                            <span>•</span>
-                            <span className="truncate">
-                              {movie.genres.slice(0, 2).join(' / ')}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="px-2.5 py-2 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
-                          {[1, 2, 3, 4, 5].map((star) => {
-                            const filled = star <= userStars;
-                            return (
-                              <button
-                                key={star}
-                                type="button"
-                                aria-label={`Chấm ${star} sao cho ${movie.title}`}
-                                onClick={() => toggleMovieRating(movie.id, star)}
-                                className="p-0.5 cursor-pointer transition-transform hover:scale-110"
-                              >
-                                <Star
-                                  size={15}
-                                  className={
-                                    filled
-                                      ? 'text-[#F0EA75]'
-                                      : 'text-[#5A6078] hover:text-[#B8C0D4]'
-                                  }
-                                  fill={filled ? 'currentColor' : 'none'}
-                                />
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {userStars > 0 ? (
-                          <Badge variant="gold" className="text-[10px]">
-                            {userStars}★
-                          </Badge>
-                        ) : (
-                          <span className="text-[10px] text-[#87899D]">
-                            Chạm để chấm
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                      {active && <Check size={14} strokeWidth={2.5} />}
+                      <span>{genre}</span>
+                    </button>
                   );
                 })}
               </div>
-            )}
-          </section>
+            </section>
+          )}
+
+          {/* Step 2: Mood */}
+          {step === 2 && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between text-[13px]">
+                <span className="text-[#A3A6B1]">
+                  Tâm trạng xem phim ưa thích (tùy chọn)
+                </span>
+                {selectedMood && (
+                  <span className="text-[#E5C158] font-medium">
+                    {MOOD_VI_LABELS[selectedMood]}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                {availableMoods.map((mood) => {
+                  const active = selectedMood === mood;
+                  return (
+                    <button
+                      key={mood}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setSelectedMood(active ? null : mood)}
+                      className={cn(
+                        'px-4 py-2 rounded-full border text-[13px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]',
+                        active
+                          ? 'border-[#F4F1EA] bg-[#F4F1EA] text-[#070709]'
+                          : 'border-white/[0.08] bg-[#070709] text-[#A3A6B1] hover:border-white/[0.22] hover:text-[#F4F1EA]'
+                      )}
+                    >
+                      {MOOD_VI_LABELS[mood] ?? mood}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Step 3: Quick Rate 3-5 Movies with 2:3 Posters */}
+          {step === 3 && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between text-[13px]">
+                <span className="text-[#A3A6B1]">
+                  Chạm sao để chấm nhanh (không bắt buộc)
+                </span>
+                <span className="text-[#F4F1EA] font-medium tabular-nums">
+                  Đã chấm {ratedCount} phim
+                </span>
+              </div>
+
+              {isPending ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <div key={i} className="space-y-2">
+                      <Skeleton className="aspect-[2/3] w-full rounded-[8px] bg-[#14151B]" />
+                      <Skeleton className="h-4 w-3/4 rounded bg-[#14151B]" />
+                    </div>
+                  ))}
+                </div>
+              ) : candidates.length === 0 ? (
+                <div className="rounded-[10px] border border-white/[0.08] bg-[#070709] p-5 text-center text-[13px] text-[#A3A6B1]">
+                  Hiện chưa có gợi ý phim để chấm nhanh. Bạn vẫn có thể bấm
+                  Hoàn tất &amp; Bắt đầu xem ngay.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
+                  {candidates.map((movie) => {
+                    const userStars = ratingsByMovie[movie.id] ?? 0;
+                    const posterSrc = resolveCinemaImage(movie.backdropUrl);
+                    return (
+                      <div key={movie.id} className="space-y-2">
+                        <div
+                          className={cn(
+                            'aspect-[2/3] rounded-[8px] overflow-hidden bg-[#14151B] border transition-colors',
+                            userStars > 0
+                              ? 'border-[#E5C158]'
+                              : 'border-white/[0.08]'
+                          )}
+                        >
+                          <img
+                            src={posterSrc}
+                            alt={movie.title}
+                            loading="lazy"
+                            onError={(e) =>
+                              applyImageFallbackOnce(e.currentTarget)
+                            }
+                            className="w-full h-full object-cover object-[50%_20%]"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="text-[13px] font-medium text-[#F4F1EA] line-clamp-1">
+                            {movie.title}
+                          </div>
+                          {movie.year > 0 && (
+                            <div className="text-[11px] text-[#6A6D78] tabular-nums">
+                              {movie.year}
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between pt-0.5">
+                            <div className="flex items-center gap-0.5">
+                              {[1, 2, 3, 4, 5].map((star) => {
+                                const filled = star <= userStars;
+                                return (
+                                  <button
+                                    key={star}
+                                    type="button"
+                                    aria-label={`Chấm ${star} sao cho ${movie.title}`}
+                                    onClick={() =>
+                                      toggleMovieRating(movie.id, star)
+                                    }
+                                    className="p-0.5 cursor-pointer transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA] rounded"
+                                  >
+                                    <Star
+                                      size={14}
+                                      className={
+                                        filled
+                                          ? 'text-[#E5C158]'
+                                          : 'text-[#6A6D78] hover:text-[#A3A6B1]'
+                                      }
+                                      fill={filled ? 'currentColor' : 'none'}
+                                    />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {userStars > 0 && (
+                              <span className="text-[11px] font-semibold text-[#E5C158] tabular-nums">
+                                {userStars}★
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
 
           {errorMessage && (
-            <div className="px-3.5 py-2.5 rounded-[3px] border border-red-400/50 bg-red-950/40 text-[12px] text-red-200">
+            <div
+              role="alert"
+              className="px-3.5 py-2.5 rounded-[10px] border border-[#E5484D]/50 bg-[#E5484D]/10 text-[12px] text-[#F4F1EA]"
+            >
               {errorMessage}
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#373B47]">
-            <span className="text-[11px] text-[#87899D]">
-              Bạn luôn có thể thay đổi đánh giá và gu xem phim trong Cài đặt.
-            </span>
-            <div className="flex items-center gap-3">
+          <footer className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/[0.08]">
+            <div>
+              {step > 1 ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={completeMutation.isPending}
+                  onClick={handleBack}
+                >
+                  <ArrowLeft size={14} strokeWidth={2} />
+                  <span>Quay lại</span>
+                </Button>
+              ) : (
+                <span className="text-[12px] text-[#6A6D78]">
+                  Bạn có thể thay đổi sở thích bất cứ lúc nào trong Cài đặt.
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5">
               <Button
                 type="button"
-                variant="secondary"
+                variant="ghost"
                 size="sm"
-                disabled={completeMutation.isPending}
+                disabled={!canSkipOnboarding(completeMutation.isPending)}
                 onClick={handleSkip}
               >
                 Bỏ qua lúc này
               </Button>
-              <Button
-                type="button"
-                variant="gold"
-                size="sm"
-                disabled={
-                  selectedGenres.length < 2 || completeMutation.isPending
-                }
-                onClick={handleComplete}
-              >
-                {completeMutation.isPending
-                  ? 'Đang lưu thiết lập...'
-                  : 'Hoàn tất thiết lập'}
-              </Button>
+
+              {step < 3 ? (
+                <Button
+                  type="button"
+                  variant="default"
+                  size="default"
+                  disabled={
+                    step === 1 &&
+                    !canAdvanceOnboardingStep(1, selectedGenres.length)
+                  }
+                  onClick={handleNext}
+                >
+                  <span>Tiếp tục</span>
+                  <ArrowRight size={15} strokeWidth={2} />
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="default"
+                  size="default"
+                  disabled={
+                    !canCompleteOnboarding(
+                      selectedGenres.length,
+                      completeMutation.isPending
+                    )
+                  }
+                  onClick={handleComplete}
+                >
+                  {completeMutation.isPending
+                    ? 'Đang lưu thiết lập...'
+                    : 'Hoàn tất & Bắt đầu xem'}
+                </Button>
+              )}
             </div>
-          </div>
+          </footer>
         </div>
       </DialogContent>
     </Dialog>

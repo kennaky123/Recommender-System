@@ -201,6 +201,9 @@ export interface UserProfileResponse {
     name: string;
     email?: string | null;
     avatarUrl: string;
+    onboardingCompleted?: boolean;
+    preferredGenres?: string[];
+    preferredMoods?: MoodTag[];
   };
   storageMode: 'postgres' | 'memory-fallback';
   ratings: Array<{

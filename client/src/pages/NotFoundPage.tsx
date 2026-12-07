@@ -1,32 +1,31 @@
 import React from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 
 export const NotFoundPage: React.FC = () => {
   const navigate = useNavigate();
 
   return (
-    <div className="pl-20 lg:pl-24 pr-8 py-16">
-      <Card className="p-8 max-w-lg">
-        <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#F0EA75]">
-          TELEMETRY SIGNAL LOST • 404
-        </div>
-        <h1 className="text-[28px] font-bold uppercase tracking-wide text-white mt-2">
-          SECTOR NOT FOUND
+    <div className="min-h-[80vh] flex items-center justify-center px-4 pt-20">
+      <div className="max-w-md w-full rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-8 text-center space-y-4">
+        <h1 className="font-display text-[24px] font-bold tracking-[-0.02em] text-[#F4F1EA]">
+          404 — Không tìm thấy nội dung
         </h1>
-        <p className="text-[14px] text-[#C8D0E0] mt-2">
-          The requested Space-X VOD coordinates are outside the orbital catalog.
+        <p className="text-[14px] text-[#A3A6B1] leading-relaxed">
+          Đường dẫn bạn truy cập không tồn tại hoặc bộ phim đã được chuyển sang
+          mục khác.
         </p>
-        <Button
-          type="button"
-          variant="default"
-          onClick={() => navigate({ to: '/' })}
-          className="mt-6 px-6"
-        >
-          RETURN TO HOME DECK
-        </Button>
-      </Card>
+        <div className="pt-2">
+          <Button
+            type="button"
+            variant="default"
+            size="lg"
+            onClick={() => navigate({ to: '/' })}
+          >
+            Về trang chủ
+          </Button>
+        </div>
+      </div>
     </div>
   );
 };
