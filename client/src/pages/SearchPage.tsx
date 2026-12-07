@@ -41,16 +41,23 @@ export const SearchPage: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
+  const pendingClearRef = useRef(false);
   const lastCommittedQueryRef = useRef(incomingFilters.q);
   const lastCommittedGenreRef = useRef(incomingFilters.genre);
   const lastCommittedMediaTypeRef = useRef(incomingFilters.mediaType);
   const ensuringKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (pendingClearRef.current && incomingFilters.q === '') {
+      pendingClearRef.current = false;
+    }
+
     if (
       shouldSyncExternalSearchQuery(
         incomingFilters.q,
-        lastCommittedQueryRef.current
+        lastCommittedQueryRef.current,
+        pendingClearRef.current
       )
     ) {
       lastCommittedQueryRef.current = incomingFilters.q;
@@ -68,17 +75,23 @@ export const SearchPage: React.FC = () => {
   }, [incomingFilters]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      const changed =
+        query !== lastCommittedQueryRef.current ||
+        genre !== lastCommittedGenreRef.current ||
+        mediaType !== lastCommittedMediaTypeRef.current;
+
       lastCommittedQueryRef.current = query;
       lastCommittedGenreRef.current = genre;
       lastCommittedMediaTypeRef.current = mediaType;
       setDebouncedQuery(query);
 
-      if (
-        query !== incomingFilters.q ||
-        genre !== incomingFilters.genre ||
-        mediaType !== incomingFilters.mediaType
-      ) {
+      if (changed) {
         navigate({
           to: '/search',
           replace: true,
@@ -87,8 +100,13 @@ export const SearchPage: React.FC = () => {
       }
     }, 180);
 
-    return () => window.clearTimeout(timer);
-  }, [query, genre, mediaType, incomingFilters, navigate]);
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [query, genre, mediaType, navigate]);
 
   const { activeUserId } = useAuth();
   const { navigateToMovie, launchPlayer } = useVodShell();
@@ -96,6 +114,8 @@ export const SearchPage: React.FC = () => {
   const {
     data,
     isPending,
+    isError,
+    refetch,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
@@ -113,6 +133,11 @@ export const SearchPage: React.FC = () => {
   const currentPage = latestPage?.page ?? 1;
 
   const handleClearQuery = () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    pendingClearRef.current = incomingFilters.q !== '';
     lastCommittedQueryRef.current = '';
     setQuery('');
     setDebouncedQuery('');
@@ -126,6 +151,11 @@ export const SearchPage: React.FC = () => {
   };
 
   const handleResetFilters = () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    pendingClearRef.current = incomingFilters.q !== '';
     lastCommittedQueryRef.current = '';
     lastCommittedGenreRef.current = 'ALL';
     lastCommittedMediaTypeRef.current = 'all';
@@ -192,7 +222,11 @@ export const SearchPage: React.FC = () => {
             Tìm kiếm phim &amp; series
           </h1>
           <p className="text-[13px] text-[#A3A6B1] tabular-nums">
-            {total.toLocaleString()} kết quả phù hợp
+            {isPending
+              ? 'Đang tìm kiếm...'
+              : isError
+                ? 'Không thể tải kết quả tìm kiếm'
+                : `${total.toLocaleString()} kết quả phù hợp`}
           </p>
         </div>
 
@@ -210,6 +244,7 @@ export const SearchPage: React.FC = () => {
             value={query}
             onChange={(e) => {
               setActionError(null);
+              pendingClearRef.current = false;
               setQuery(e.target.value);
             }}
             placeholder="Nhập tên phim, thể loại hoặc từ khóa..."
@@ -293,6 +328,20 @@ export const SearchPage: React.FC = () => {
               <Skeleton className="h-4 w-3/4 rounded bg-[#14151B]" />
             </div>
           ))}
+        </div>
+      ) : isError ? (
+        <div className="max-w-md mx-auto rounded-[12px] border border-[#E5484D]/40 bg-[#0D0E12] p-8 text-center space-y-4">
+          <div className="space-y-1.5">
+            <h2 className="font-display text-[18px] font-semibold text-[#F4F1EA]">
+              Không thể tải kết quả tìm kiếm
+            </h2>
+            <p className="text-[13px] text-[#A3A6B1] leading-relaxed">
+              Đã xảy ra sự cố kết nối. Vui lòng thử lại sau giây lát.
+            </p>
+          </div>
+          <Button type="button" variant="default" size="sm" onClick={() => refetch()}>
+            Thử lại
+          </Button>
         </div>
       ) : results.length === 0 ? (
         <div className="max-w-md mx-auto rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-8 text-center space-y-4">

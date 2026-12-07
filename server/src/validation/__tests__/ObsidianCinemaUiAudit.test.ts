@@ -1070,3 +1070,94 @@ test('Stage 4 (Task 6.5): OnboardingModal implements 3-step wizard with 2:3 post
   assert.match(onboardingSrc, /setStep\(1\)/);
   assert.match(onboardingSrc, /if\s*\(\s*!isOpen\s*&&\s*canSkipOnboarding\(completeMutation\.isPending\)\s*\)/);
 });
+
+
+test('Stage 4 (Final Fix Pass): MyListPage auth/feed loading & error guards, OnboardingModal userProfileRoot invalidation + field merge, SearchPage isError/loading subtitle & debounce clear-race protection', async () => {
+  // Fix #1: MyListPage guards isAuthLoading, feed loading skeleton, and feed error retry
+  const myListSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/MyListPage.tsx'), 'utf-8');
+  assert.match(myListSrc, /isAuthLoading/);
+  assert.match(myListSrc, /\bloading\b/);
+  assert.match(myListSrc, /\berror\b/);
+  assert.match(myListSrc, /Skeleton/);
+  assert.match(myListSrc, /if\s*\(\s*isAuthLoading\s*\|\|\s*\(isAuthenticated\s*&&\s*loading\s*&&\s*!feed\)\s*\)/);
+  assert.match(myListSrc, /if\s*\(\s*isAuthenticated\s*&&\s*error\s*&&\s*!feed\s*\)/);
+
+  // Fix #2: OnboardingModal invalidates userProfileRoot and resolveProfileDisplay merges per-field preferences from authUser
+  const onboardingSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/OnboardingModal.tsx'), 'utf-8');
+  assert.match(onboardingSrc, /vodQueryKeys\.userProfileRoot\(\)/);
+
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/secondaryPagesHelpers.ts')).href;
+  const h = (await import(modUrl)) as {
+    resolveProfileDisplay: (
+      isAuthenticated: boolean,
+      profile?: {
+        name?: string | null;
+        email?: string | null;
+        avatarUrl?: string | null;
+        preferredGenres?: string[];
+        preferredMoods?: string[];
+      },
+      authUser?: {
+        name?: string | null;
+        email?: string | null;
+        avatarUrl?: string | null;
+        preferredGenres?: string[];
+        preferredMoods?: string[];
+      } | null
+    ) => {
+      displayName: string;
+      subtitle: string;
+      avatarUrl: string | null;
+      preferredGenres: string[];
+      preferredMoods: string[];
+    };
+    shouldSyncExternalSearchQuery: (
+      incomingUrlQuery: string,
+      lastCommittedQuery: string,
+      isClearPending?: boolean
+    ) => boolean;
+  };
+
+  assert.deepEqual(
+    h.resolveProfileDisplay(
+      true,
+      {
+        name: 'Elena Vance',
+        email: 'elena@spacex.vod',
+        avatarUrl: '',
+      },
+      {
+        name: 'Elena Vance',
+        email: 'elena@spacex.vod',
+        preferredGenres: ['Sci-Fi', 'Drama'],
+        preferredMoods: ['mind-bending'],
+      }
+    ),
+    {
+      displayName: 'Elena Vance',
+      subtitle: 'elena@spacex.vod',
+      avatarUrl: null,
+      preferredGenres: ['Sci-Fi', 'Drama'],
+      preferredMoods: ['mind-bending'],
+    }
+  );
+
+  // Fix #3: SearchPage handles isError with refetch and avoids 0-results flash while isPending
+  const searchSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/SearchPage.tsx'), 'utf-8');
+  assert.match(searchSrc, /\bisError\b/);
+  assert.match(searchSrc, /\brefetch\b/);
+  assert.match(searchSrc, /Đang tìm kiếm\.\.\./);
+  assert.match(searchSrc, /Thử lại/);
+
+  // Fix #4: SearchPage removes incomingFilters from debounce deps and blocks stale clear-race echo
+  assert.equal(h.shouldSyncExternalSearchQuery('dune', '', true), false);
+  assert.equal(h.shouldSyncExternalSearchQuery('', '', true), false);
+  assert.equal(h.shouldSyncExternalSearchQuery('matrix', 'inter', false), true);
+  assert.match(searchSrc, /debounceTimerRef/);
+  assert.match(searchSrc, /pendingClearRef/);
+  assert.doesNotMatch(
+    searchSrc,
+    /\},\s*\[query,\s*genre,\s*mediaType,\s*incomingFilters,\s*navigate\]\)/,
+    'Debounce effect must not depend on incomingFilters'
+  );
+});

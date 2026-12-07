@@ -50,8 +50,10 @@ export function normalizeSearchFilters(raw: {
 
 export function shouldSyncExternalSearchQuery(
   incomingUrlQuery: string,
-  lastCommittedQuery: string
+  lastCommittedQuery: string,
+  isClearPending = false
 ): boolean {
+  if (isClearPending) return false;
   return incomingUrlQuery !== lastCommittedQuery;
 }
 
@@ -114,24 +116,26 @@ export function resolveProfileDisplay(
     };
   }
 
-  const source = profile ?? authUser ?? {};
-  const rawName = source.name?.trim();
-  const rawEmail = source.email?.trim();
-  const rawAvatar = source.avatarUrl?.trim();
-  const preferredGenres = Array.isArray(source.preferredGenres)
-    ? source.preferredGenres.filter((g) => typeof g === 'string' && g.trim().length > 0)
+  const rawName = (profile?.name?.trim() || authUser?.name?.trim()) ?? '';
+  const rawEmail = (profile?.email?.trim() || authUser?.email?.trim()) ?? '';
+  const rawAvatar =
+    (profile?.avatarUrl?.trim() || authUser?.avatarUrl?.trim()) ?? '';
+  const rawGenres = profile?.preferredGenres ?? authUser?.preferredGenres;
+  const rawMoods = profile?.preferredMoods ?? authUser?.preferredMoods;
+  const preferredGenres = Array.isArray(rawGenres)
+    ? rawGenres.filter((g) => typeof g === 'string' && g.trim().length > 0)
     : [];
-  const preferredMoods = Array.isArray(source.preferredMoods)
-    ? source.preferredMoods.filter(
+  const preferredMoods = Array.isArray(rawMoods)
+    ? rawMoods.filter(
         (m): m is Exclude<MoodTag, 'all'> =>
           typeof m === 'string' && m !== 'all'
       )
     : [];
 
   return {
-    displayName: rawName && rawName.length > 0 ? rawName : 'Người xem',
-    subtitle: rawEmail ?? '',
-    avatarUrl: rawAvatar && rawAvatar.length > 0 ? rawAvatar : null,
+    displayName: rawName.length > 0 ? rawName : 'Người xem',
+    subtitle: rawEmail,
+    avatarUrl: rawAvatar.length > 0 ? rawAvatar : null,
     preferredGenres,
     preferredMoods,
   };

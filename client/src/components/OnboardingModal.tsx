@@ -112,6 +112,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       queryClient.invalidateQueries({
         queryKey: vodQueryKeys.recommendationsRoot(),
       });
+      queryClient.invalidateQueries({
+        queryKey: vodQueryKeys.userProfileRoot(),
+      });
       queryClient.invalidateQueries({ queryKey: vodQueryKeys.authMe() });
       onClose();
     },

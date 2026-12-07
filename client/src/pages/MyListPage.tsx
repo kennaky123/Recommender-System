@@ -1,15 +1,66 @@
 import React from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Bookmark } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
 import { CinemaMovieCard } from '@/components/CinemaMovieCard';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/context/AuthContext';
 import { useVodShell } from '@/context/VodShellContext';
+import { vodQueryKeys } from '@/lib/queryClient';
 
 export const MyListPage: React.FC = () => {
-  const { isAuthenticated } = useAuth();
-  const { feed, navigateToMovie, launchPlayer, handleToggleMyList } =
+  const queryClient = useQueryClient();
+  const { isAuthenticated, isAuthLoading } = useAuth();
+  const { feed, loading, error, navigateToMovie, launchPlayer, handleToggleMyList } =
     useVodShell();
+
+  if (isAuthLoading || (isAuthenticated && loading && !feed)) {
+    return (
+      <div className="pt-24 pb-16 px-[clamp(20px,4vw,56px)] min-h-[100dvh] space-y-8">
+        <div className="space-y-2 border-b border-white/[0.08] pb-5">
+          <Skeleton className="h-9 w-56 rounded-[8px] bg-[#14151B]" />
+          <Skeleton className="h-4 w-44 rounded bg-[#14151B]" />
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="space-y-2">
+              <Skeleton className="aspect-[2/3] w-full rounded-[8px] bg-[#14151B]" />
+              <Skeleton className="h-4 w-3/4 rounded bg-[#14151B]" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (isAuthenticated && error && !feed) {
+    return (
+      <div className="pt-24 pb-16 px-[clamp(20px,4vw,56px)] min-h-[100dvh] flex items-center justify-center">
+        <div className="w-full max-w-md mx-auto rounded-[12px] border border-[#E5484D]/40 bg-[#0D0E12] p-8 text-center space-y-4">
+          <h1 className="font-display text-[20px] font-semibold text-[#F4F1EA]">
+            Không thể tải danh sách của bạn
+          </h1>
+          <p className="text-[13px] text-[#A3A6B1] leading-relaxed">
+            Đã xảy ra sự cố kết nối khi tải danh sách phim đã lưu. Vui lòng thử
+            lại.
+          </p>
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            onClick={() =>
+              queryClient.invalidateQueries({
+                queryKey: vodQueryKeys.recommendationsRoot(),
+              })
+            }
+          >
+            Thử lại
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   if (!isAuthenticated) {
     return (
