@@ -115,11 +115,12 @@ test('SettingsPanel and useUserProfileQuery gate profile fetch on auth and avoid
     /export function useUserProfileQuery\(\s*userId:\s*number,\s*enabled\s*=\s*true\s*\)/
   );
   assert.match(settingsSource, /useUserProfileQuery\(activeUserId,\s*isAuthenticated\)/);
-  assert.match(settingsSource, /'GUEST PASSENGER'/);
+  assert.match(settingsSource, /resolveProfileDisplay/);
   assert.doesNotMatch(settingsSource, /CLAUDE PATTERSON/);
   assert.doesNotMatch(settingsSource, /\/backdrops\/claude-patterson\.jpg/);
-  // Keep explicit Demo Crew login button intact on LoginPage
-  assert.match(loginSource, /USE DEMO CREW ACCOUNT \(CLAUDE PATTERSON\)/);
+  // Keep explicit Demo login helper intact on LoginPage
+  assert.match(loginSource, /fillDemo/);
+  assert.match(loginSource, /Dùng tài khoản demo/);
 });
 
 test('server/package.json defines a Windows-safe test script using node --import tsx --test', () => {

@@ -4,9 +4,9 @@ export const loginSchema = z.object({
   email: z
     .string()
     .trim()
-    .min(1, 'Email is required')
-    .email('Enter a valid email address'),
-  password: z.string().min(1, 'Password is required'),
+    .min(1, 'Vui lòng nhập email')
+    .email('Email không hợp lệ'),
+  password: z.string().min(1, 'Vui lòng nhập mật khẩu'),
 });
 
 export const registerSchema = z
@@ -14,22 +14,22 @@ export const registerSchema = z
     name: z
       .string()
       .trim()
-      .min(2, 'Full name must be at least 2 characters')
-      .max(60, 'Full name must be under 60 characters'),
+      .min(2, 'Họ tên cần tối thiểu 2 ký tự')
+      .max(60, 'Họ tên tối đa 60 ký tự'),
     email: z
       .string()
       .trim()
-      .min(1, 'Email is required')
-      .email('Enter a valid email address'),
+      .min(1, 'Vui lòng nhập email')
+      .email('Email không hợp lệ'),
     password: z
       .string()
-      .min(8, 'Password must be at least 8 characters')
-      .regex(/[A-Z]/, 'Password must include at least 1 uppercase letter')
-      .regex(/[0-9]/, 'Password must include at least 1 number'),
-    confirmPassword: z.string().min(1, 'Please confirm your password'),
+      .min(8, 'Mật khẩu cần tối thiểu 8 ký tự')
+      .regex(/[A-Z]/, 'Mật khẩu cần ít nhất 1 chữ in hoa')
+      .regex(/[0-9]/, 'Mật khẩu cần ít nhất 1 chữ số'),
+    confirmPassword: z.string().min(1, 'Vui lòng xác nhận mật khẩu'),
   })
   .refine((data) => data.password === data.confirmPassword, {
-    message: 'Passwords do not match',
+    message: 'Mật khẩu xác nhận không khớp',
     path: ['confirmPassword'],
   });
 
