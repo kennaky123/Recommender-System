@@ -204,11 +204,11 @@ const showsRoute = createRoute({
 const seriesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/series/$movieId',
-  validateSearch: (search: Record<string, unknown>): { season: number } => {
+  validateSearch: (search: Record<string, unknown>): { season?: number } => {
     const season = Number(search.season);
-    return {
-      season: Number.isFinite(season) && season >= 1 ? Math.floor(season) : 1,
-    };
+    return Number.isFinite(season) && season >= 1
+      ? { season: Math.floor(season) }
+      : {};
   },
   component: SeriesDetailPage,
 });
