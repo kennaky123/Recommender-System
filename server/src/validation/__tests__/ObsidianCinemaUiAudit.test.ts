@@ -1042,3 +1042,31 @@ test('Stage 4 (Task 6.4): LoginPage, RegisterPage, authSchemas, and NotFoundPage
 
   assert.match(schemaSrc, /Email không hợp lệ|Vui lòng nhập email/);
 });
+
+
+test('Stage 4 (Task 6.5): OnboardingModal implements 3-step wizard with 2:3 posters, skip guard, and Obsidian Cinema tokens', () => {
+  const onboardingSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/OnboardingModal.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#04060D|#373B47|#87899D|#F0EA75|transition-all|aspect-video|TÀU SPACE-X|CHÀO MỪNG LÊN TÀU/i;
+
+  assert.doesNotMatch(onboardingSrc, forbidden, 'Legacy token, 16:9 card, transition-all, or cabin copy leaked in OnboardingModal.tsx');
+
+  assert.match(onboardingSrc, /ONBOARDING_STEPS/);
+  assert.match(onboardingSrc, /canAdvanceOnboardingStep/);
+  assert.match(onboardingSrc, /canCompleteOnboarding/);
+  assert.match(onboardingSrc, /canSkipOnboarding/);
+  assert.match(onboardingSrc, /buildOnboardingSubmitPayload/);
+  assert.match(onboardingSrc, /MOOD_VI_LABELS/);
+  assert.match(onboardingSrc, /resolveCinemaImage/);
+  assert.match(onboardingSrc, /applyImageFallbackOnce/);
+  assert.match(onboardingSrc, /max-w-3xl/);
+  assert.match(onboardingSrc, /bg-\[#0D0E12\]/);
+  assert.match(onboardingSrc, /aspect-\[2\/3\]/);
+  assert.match(onboardingSrc, /object-\[50%_20%\]/);
+  assert.match(onboardingSrc, /Bỏ qua lúc này/);
+  assert.match(onboardingSrc, /Hoàn tất & Bắt đầu xem/);
+  assert.match(onboardingSrc, /#E5C158/);
+  assert.match(onboardingSrc, /setStep\(1\)/);
+  assert.match(onboardingSrc, /if\s*\(\s*!isOpen\s*&&\s*canSkipOnboarding\(completeMutation\.isPending\)\s*\)/);
+});
