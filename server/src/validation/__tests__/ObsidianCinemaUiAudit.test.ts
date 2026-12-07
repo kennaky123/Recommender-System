@@ -1000,3 +1000,45 @@ test('Stage 4 (Task 6.3): SettingsPanel & SettingsPage render 3 pure VOD blocks,
     'SettingsPanel must not leak user #1 feed counters into guest mode'
   );
 });
+
+
+test('Stage 4 (Task 6.4): LoginPage, RegisterPage, authSchemas, and NotFoundPage adopt Obsidian Cinema dark theater layout', () => {
+  const loginSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/LoginPage.tsx'), 'utf-8');
+  const registerSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/RegisterPage.tsx'), 'utf-8');
+  const notFoundSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/NotFoundPage.tsx'), 'utf-8');
+  const schemaSrc = fs.readFileSync(path.join(CLIENT_SRC, 'schemas/authSchemas.ts'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#373B47|#87899D|#F0EA75|transition-all|\bpl-20\b|\bpl-24\b|CREW AUTHENTICATION|DRAGON LINK|NEW PASSENGER ENROLLMENT|CABIN PROFILE|Hybrid AI|AI recommendations|CLAUDE PATTERSON|TELEMETRY SIGNAL LOST|SECTOR NOT FOUND|HOME DECK|orbital catalog/i;
+
+  for (const [name, src] of [
+    ['LoginPage.tsx', loginSrc],
+    ['RegisterPage.tsx', registerSrc],
+    ['NotFoundPage.tsx', notFoundSrc],
+  ] as const) {
+    assert.doesNotMatch(src, forbidden, `Legacy token or jargon leaked in ${name}`);
+  }
+
+  assert.match(loginSrc, /max-w-\[420px\]/);
+  assert.match(loginSrc, /SpaceXWordmark/);
+  assert.match(loginSrc, /blur-2xl/);
+  assert.match(loginSrc, /opacity-25/);
+  assert.match(loginSrc, /#0D0E12/);
+  assert.match(loginSrc, /#E5484D/);
+  assert.match(loginSrc, /fillDemo/);
+  assert.match(loginSrc, /Dùng tài khoản demo/);
+  assert.match(loginSrc, /navigate\(\{\s*to:\s*'\/'\s*\}\)/);
+
+  assert.match(registerSrc, /max-w-\[420px\]/);
+  assert.match(registerSrc, /SpaceXWordmark/);
+  assert.match(registerSrc, /blur-2xl/);
+  assert.match(registerSrc, /opacity-25/);
+  assert.match(registerSrc, /#0D0E12/);
+  assert.match(registerSrc, /#E5484D/);
+  assert.match(registerSrc, /navigate\(\{\s*to:\s*'\/'\s*\}\)/);
+
+  assert.match(notFoundSrc, /404 — Không tìm thấy nội dung/);
+  assert.match(notFoundSrc, /Về trang chủ/);
+
+  assert.match(schemaSrc, /Email không hợp lệ|Vui lòng nhập email/);
+});

@@ -4,17 +4,12 @@ import { Eye, EyeOff, UserPlus } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useForm } from 'react-hook-form';
-import { Badge } from '@/components/ui/badge';
+import { SpaceXWordmark } from '@/components/SpaceXWordmark';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useAuth } from '@/context/AuthContext';
+import { CINEMA_FALLBACK_IMAGE } from '@/lib/cinemaFormat';
 import { RegisterFormValues, registerSchema } from '@/schemas/authSchemas';
 
 export const RegisterPage: React.FC = () => {
@@ -48,37 +43,45 @@ export const RegisterPage: React.FC = () => {
       navigate({ to: '/' });
     } catch (err) {
       setServerError(
-        err instanceof Error ? err.message : 'Registration failed.'
+        err instanceof Error
+          ? err.message
+          : 'Không thể tạo tài khoản lúc này. Vui lòng thử lại.'
       );
     }
   };
 
   return (
-    <div className="relative z-10 pl-20 lg:pl-24 pr-8 py-10 min-h-[calc(100dvh-66px)] flex items-center justify-center">
+    <div className="relative min-h-[100dvh] bg-[#070709] flex items-center justify-center px-4 pt-20 pb-12 overflow-hidden">
+      <img
+        src={CINEMA_FALLBACK_IMAGE}
+        alt=""
+        aria-hidden="true"
+        className="absolute inset-0 w-full h-full object-cover blur-2xl opacity-25 scale-105 pointer-events-none"
+      />
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 pointer-events-none bg-gradient-to-b from-[#070709]/65 via-[#070709]/75 to-[#070709]"
+      />
+
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.22, ease: 'easeOut' }}
-        className="w-full max-w-md"
+        transition={{ duration: 0.2, ease: 'easeOut' }}
+        className="relative z-10 w-full max-w-[420px]"
       >
-        <Card className="w-full border-[#373B47] bg-[#0B1023]/95 shadow-2xl">
-        <CardHeader className="space-y-2 pb-4">
-          <div className="flex items-center justify-between">
-            <Badge variant="gold">NEW PASSENGER ENROLLMENT</Badge>
-            <span className="text-[10px] uppercase tracking-[0.14em] text-[#87899D]">
-              CABIN PROFILE
-            </span>
+        <Card className="w-full rounded-[12px] border border-white/[0.08] bg-[#0D0E12]/95 backdrop-blur-md p-7 shadow-2xl space-y-6">
+          <div className="space-y-3">
+            <SpaceXWordmark showCinemaTag />
+            <div className="space-y-1">
+              <h1 className="font-display text-[24px] font-bold tracking-[-0.02em] text-[#F4F1EA]">
+                Tạo tài khoản
+              </h1>
+              <p className="text-[13px] text-[#A3A6B1] leading-relaxed">
+                Lưu phim yêu thích và cá nhân hóa trải nghiệm xem ngay từ đầu.
+              </p>
+            </div>
           </div>
-          <CardTitle className="text-[22px] tracking-[0.04em]">
-            CREATE SPACEX VOD ACCOUNT
-          </CardTitle>
-          <CardDescription>
-            Your ratings, watchlist, and VidLink progress will personalize your AI
-            recommendations.
-          </CardDescription>
-        </CardHeader>
 
-        <CardContent>
           <form
             onSubmit={handleSubmit(onSubmit)}
             noValidate
@@ -87,7 +90,7 @@ export const RegisterPage: React.FC = () => {
             {serverError && (
               <div
                 role="alert"
-                className="px-3 py-2.5 rounded-[3px] border border-red-500/70 bg-red-950/50 text-[12px] text-red-200"
+                className="px-3.5 py-2.5 rounded-[10px] border border-[#E5484D]/50 bg-[#E5484D]/10 text-[12px] text-[#F4F1EA]"
               >
                 {serverError}
               </div>
@@ -96,19 +99,19 @@ export const RegisterPage: React.FC = () => {
             <div className="space-y-1.5">
               <label
                 htmlFor="reg-name"
-                className="block text-[11px] font-bold uppercase tracking-[0.1em] text-[#C8D0E0]"
+                className="block text-[12px] font-medium text-[#A3A6B1]"
               >
-                FULL NAME
+                Họ và tên
               </label>
               <Input
                 id="reg-name"
                 type="text"
                 autoComplete="name"
-                placeholder="e.g. Elena Vance"
+                placeholder="Ví dụ: Minh Anh"
                 {...register('name')}
               />
               {errors.name && (
-                <p className="text-[11px] text-red-400">
+                <p className="text-[12px] text-[#E5484D]">
                   {errors.name.message}
                 </p>
               )}
@@ -117,19 +120,19 @@ export const RegisterPage: React.FC = () => {
             <div className="space-y-1.5">
               <label
                 htmlFor="reg-email"
-                className="block text-[11px] font-bold uppercase tracking-[0.1em] text-[#C8D0E0]"
+                className="block text-[12px] font-medium text-[#A3A6B1]"
               >
-                EMAIL ADDRESS
+                Email
               </label>
               <Input
                 id="reg-email"
                 type="email"
                 autoComplete="email"
-                placeholder="elena@spacex.vod"
+                placeholder="ten@example.com"
                 {...register('email')}
               />
               {errors.email && (
-                <p className="text-[11px] text-red-400">
+                <p className="text-[12px] text-[#E5484D]">
                   {errors.email.message}
                 </p>
               )}
@@ -138,30 +141,34 @@ export const RegisterPage: React.FC = () => {
             <div className="space-y-1.5">
               <label
                 htmlFor="reg-password"
-                className="block text-[11px] font-bold uppercase tracking-[0.1em] text-[#C8D0E0]"
+                className="block text-[12px] font-medium text-[#A3A6B1]"
               >
-                PASSWORD
+                Mật khẩu
               </label>
               <div className="relative">
                 <Input
                   id="reg-password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
-                  placeholder="Min 8 chars, 1 uppercase, 1 number"
+                  placeholder="Tối thiểu 8 ký tự, 1 chữ hoa, 1 chữ số"
                   className="pr-11"
                   {...register('password')}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#87899D] hover:text-white cursor-pointer"
+                  aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#A3A6B1] hover:text-[#F4F1EA] transition-colors cursor-pointer"
                 >
-                  {showPassword ? <EyeOff size={18} strokeWidth={1.75} /> : <Eye size={18} strokeWidth={1.75} />}
+                  {showPassword ? (
+                    <EyeOff size={18} strokeWidth={1.75} />
+                  ) : (
+                    <Eye size={18} strokeWidth={1.75} />
+                  )}
                 </button>
               </div>
               {errors.password && (
-                <p className="text-[11px] text-red-400">
+                <p className="text-[12px] text-[#E5484D]">
                   {errors.password.message}
                 </p>
               )}
@@ -170,19 +177,19 @@ export const RegisterPage: React.FC = () => {
             <div className="space-y-1.5">
               <label
                 htmlFor="reg-confirm"
-                className="block text-[11px] font-bold uppercase tracking-[0.1em] text-[#C8D0E0]"
+                className="block text-[12px] font-medium text-[#A3A6B1]"
               >
-                CONFIRM PASSWORD
+                Xác nhận mật khẩu
               </label>
               <Input
                 id="reg-confirm"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="new-password"
-                placeholder="Re-enter your password"
+                placeholder="Nhập lại mật khẩu"
                 {...register('confirmPassword')}
               />
               {errors.confirmPassword && (
-                <p className="text-[11px] text-red-400">
+                <p className="text-[12px] text-[#E5484D]">
                   {errors.confirmPassword.message}
                 </p>
               )}
@@ -191,26 +198,26 @@ export const RegisterPage: React.FC = () => {
             <Button
               type="submit"
               variant="default"
+              size="lg"
               disabled={isSubmitting}
-              className="w-full mt-2"
+              className="w-full mt-1"
             >
-              <UserPlus size={16} strokeWidth={2.2} />
+              <UserPlus size={16} strokeWidth={2} />
               <span>
-                {isSubmitting ? 'CREATING PROFILE...' : 'CREATE ACCOUNT'}
+                {isSubmitting ? 'Đang tạo tài khoản...' : 'Tạo tài khoản'}
               </span>
             </Button>
 
-            <div className="pt-3 border-t border-[#373B47] flex items-center justify-between text-[12px] text-[#87899D]">
-              <span>ALREADY ENROLLED?</span>
+            <div className="pt-4 border-t border-white/[0.08] flex items-center justify-between text-[13px] text-[#A3A6B1]">
+              <span>Đã có tài khoản?</span>
               <Link
                 to="/login"
-                className="font-bold uppercase tracking-wider text-[#F0EA75] hover:underline"
+                className="font-medium text-[#F4F1EA] hover:underline"
               >
-                SIGN IN →
+                Đăng nhập
               </Link>
             </div>
           </form>
-        </CardContent>
         </Card>
       </motion.div>
     </div>
