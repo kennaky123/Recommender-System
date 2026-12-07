@@ -968,3 +968,35 @@ test('Stage 4 (Task 6.2): SearchPage absorbs Spotlight Search (2:3 + TMDB ensure
   assert.match(myListSrc, /showProgress/);
   assert.match(myListSrc, /to="\/discover"/);
 });
+
+
+test('Stage 4 (Task 6.3): SettingsPanel & SettingsPage render 3 pure VOD blocks, keep auth guard, and remove DB/AI weight panels', () => {
+  const settingsPageSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/SettingsPage.tsx'), 'utf-8');
+  const settingsSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/SettingsPanel.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#373B47|#87899D|#F0EA75|transition-all|\bpl-20\b|\bpl-24\b|HYBRID AI WEIGHTS|POSTGRESQL & MOVIELENS|CABIN SYSTEM|TMDB_API_KEY|USED FOR REAL-TIME RE-RANKING|GUEST PASSENGER|CLAUDE PATTERSON|claude-patterson\.jpg/i;
+
+  assert.doesNotMatch(settingsPageSrc, forbidden, 'Legacy token or padding leaked in SettingsPage.tsx');
+  assert.doesNotMatch(settingsSrc, forbidden, 'Legacy token, jargon, or guest leak in SettingsPanel.tsx');
+
+  assert.match(settingsPageSrc, /selectedDevice/);
+  assert.match(settingsPageSrc, /setSelectedDevice/);
+
+  assert.match(settingsSrc, /useUserProfileQuery\(activeUserId,\s*isAuthenticated\)/);
+  assert.match(settingsSrc, /const\s+profileData\s*=\s*isAuthenticated\s*\?\s*rawProfileData\s*:\s*undefined/);
+  assert.match(settingsSrc, /SETTINGS_DEVICE_OPTIONS/);
+  assert.match(settingsSrc, /resolveProfileDisplay/);
+  assert.match(settingsSrc, /formatRatedDateVi/);
+  assert.match(settingsSrc, /MOOD_VI_LABELS/);
+  assert.match(settingsSrc, /Thiết bị phát mặc định/);
+  assert.match(settingsSrc, /Hồ sơ người xem/);
+  assert.match(settingsSrc, /Lịch sử đánh giá cá nhân/);
+  assert.match(settingsSrc, /to="\/movie\/\$movieId"/);
+  assert.match(settingsSrc, /#E5C158/);
+  assert.doesNotMatch(
+    settingsSrc,
+    /feed\.engineStats\.userRatingsCount|feed\.myList\.length|feed\.continueWatching\.length/,
+    'SettingsPanel must not leak user #1 feed counters into guest mode'
+  );
+});

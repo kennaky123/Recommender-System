@@ -1,12 +1,13 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Database,
-  Cpu,
-  Star,
-  X,
-  Globe,
+  ArrowLeft,
+  Check,
+  Glasses,
   LogIn,
   LogOut,
+  Monitor,
+  Star,
+  Tablet,
   User,
 } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
@@ -14,252 +15,311 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '@/context/AuthContext';
 import { useUserProfileQuery } from '@/hooks/useVodQueries';
-import { RecommendationFeed } from '@/types';
+import { MOOD_VI_LABELS } from '@/lib/cinemaFormat';
+import {
+  formatRatedDateVi,
+  resolveProfileDisplay,
+  SETTINGS_DEVICE_OPTIONS,
+} from '@/lib/secondaryPagesHelpers';
+import { cn } from '@/lib/utils';
+import type { PlaybackDevice, RecommendationFeed } from '@/types';
 
 interface SettingsPanelProps {
   feed: RecommendationFeed;
+  selectedDevice: PlaybackDevice;
+  onSelectDevice: (device: PlaybackDevice) => void;
   onClose: () => void;
 }
 
+const DEVICE_ICONS: Record<
+  PlaybackDevice,
+  React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
+> = {
+  'CABIN DISPLAY 8K': Monitor,
+  'CREW TABLET': Tablet,
+  'SPACE-X VR HEADSET': Glasses,
+};
+
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
-  feed,
+  feed: _feed,
+  selectedDevice,
+  onSelectDevice,
   onClose,
 }) => {
   const { user, activeUserId, isAuthenticated, logout } = useAuth();
   const { data: rawProfileData } = useUserProfileQuery(activeUserId, isAuthenticated);
   const profileData = isAuthenticated ? rawProfileData : undefined;
 
-  const displayName =
-    profileData?.profile.name ?? user?.name ?? 'GUEST PASSENGER';
-  const displaySubtitle =
-    profileData?.profile.email ??
-    user?.email ??
-    (isAuthenticated
-      ? `CABIN PROFILE • USER #${activeUserId}`
-      : 'GUEST MODE • SIGN IN TO SYNC PROFILE');
-  const displayAvatar =
-    profileData?.profile.avatarUrl ?? user?.avatarUrl ?? null;
+  const profileDisplay = resolveProfileDisplay(
+    isAuthenticated,
+    profileData?.profile,
+    user
+  );
+
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [profileDisplay.avatarUrl]);
+
+  const ratings = profileData?.ratings ?? [];
+  const avatarInitial = profileDisplay.displayName.trim().charAt(0).toUpperCase();
 
   return (
-    <div className="relative z-10 pl-20 lg:pl-24 pr-8 py-8 min-h-[calc(100dvh-66px)]">
-      <div className="flex items-center justify-between gap-4 mb-6">
-        <h1 className="text-[22px] font-bold uppercase tracking-[0.06em] text-white">
-          CABIN SYSTEM & RECOMMENDATION ENGINE
-        </h1>
+    <div className="pt-24 pb-16 px-[clamp(20px,4vw,56px)] max-w-5xl mx-auto space-y-8 min-h-[100dvh]">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
+        <div className="space-y-1">
+          <h1 className="font-display text-[26px] sm:text-[32px] font-bold tracking-[-0.02em] text-[#F4F1EA]">
+            Cài đặt &amp; Hồ sơ
+          </h1>
+          <p className="text-[13px] text-[#A3A6B1]">
+            Tùy chỉnh thiết bị phát, thông tin tài khoản và lịch sử đánh giá của
+            bạn.
+          </p>
+        </div>
         <Button type="button" variant="secondary" size="sm" onClick={onClose}>
-          <X size={14} strokeWidth={2.2} />
-          <span>BACK TO HOME</span>
+          <ArrowLeft size={14} strokeWidth={2} />
+          <span>Quay lại trang chủ</span>
         </Button>
-      </div>
+      </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 max-w-5xl">
-        {/* User Profile */}
-        <Card>
-          <CardContent className="pt-5">
-            <div className="flex items-center gap-4 mb-4">
-              <div className="w-12 h-12 rounded-full overflow-hidden border border-white/30 bg-[#101831] shrink-0 flex items-center justify-center">
-                {displayAvatar ? (
-                  <img
-                    src={displayAvatar}
-                    alt={displayName}
-                    className="w-full h-full object-cover grayscale"
-                  />
-                ) : (
-                  <User
-                    size={22}
-                    strokeWidth={1.75}
-                    className="text-white/70"
-                    aria-hidden="true"
-                  />
+      {/* Block 1: Default Playback Device */}
+      <section className="space-y-3.5">
+        <h2 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-[#F4F1EA]">
+          Thiết bị phát mặc định
+        </h2>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {SETTINGS_DEVICE_OPTIONS.map((opt) => {
+            const active = selectedDevice === opt.value;
+            const Icon = DEVICE_ICONS[opt.value];
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onSelectDevice(opt.value)}
+                className={cn(
+                  'relative text-left rounded-[12px] border p-5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]',
+                  active
+                    ? 'border-[#F4F1EA] bg-[#14151B]'
+                    : 'border-white/[0.08] bg-[#0D0E12] hover:border-white/[0.22]'
                 )}
-              </div>
-              <div className="min-w-0">
-                <div className="text-[15px] font-bold uppercase tracking-wider text-white truncate">
-                  {displayName}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="w-10 h-10 rounded-[10px] bg-[#070709] border border-white/[0.08] flex items-center justify-center text-[#F4F1EA]">
+                    <Icon size={18} strokeWidth={1.8} />
+                  </div>
+                  {active && (
+                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#E5C158]/15 border border-[#E5C158]/40 text-[#E5C158]">
+                      <Check size={13} strokeWidth={2.4} />
+                    </span>
+                  )}
                 </div>
-                <div className="text-[11px] uppercase tracking-wider text-[#87899D] truncate">
-                  {displaySubtitle}
+                <div className="mt-4 space-y-1">
+                  <div className="font-display text-[15px] font-semibold text-[#F4F1EA]">
+                    {opt.title}
+                  </div>
+                  <p className="text-[13px] text-[#A3A6B1] leading-relaxed">
+                    {opt.description}
+                  </p>
                 </div>
-              </div>
-            </div>
-            <div className="grid grid-cols-3 gap-2 pt-3 border-t border-[#373B47] text-center">
-              <div>
-                <div className="text-[18px] font-bold text-white tabular-nums">
-                  {profileData?.ratings.length ??
-                    feed.engineStats.userRatingsCount}
-                </div>
-                <div className="text-[9px] uppercase tracking-wider text-[#87899D]">
-                  RATINGS
-                </div>
-              </div>
-              <div>
-                <div className="text-[18px] font-bold text-white tabular-nums">
-                  {profileData?.watchlistCount ?? feed.myList.length}
-                </div>
-                <div className="text-[9px] uppercase tracking-wider text-[#87899D]">
-                  MY LIST
-                </div>
-              </div>
-              <div>
-                <div className="text-[18px] font-bold text-white tabular-nums">
-                  {profileData?.watchHistoryCount ??
-                    feed.continueWatching.length}
-                </div>
-                <div className="text-[9px] uppercase tracking-wider text-[#87899D]">
-                  WATCHED
-                </div>
-              </div>
-            </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
-            <div className="mt-4 pt-3 border-t border-[#373B47]">
+      {/* Block 2: Viewer Profile */}
+      <section className="space-y-3.5">
+        <h2 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-[#F4F1EA]">
+          Hồ sơ người xem
+        </h2>
+        <Card className="rounded-[12px] border border-white/[0.08] bg-[#0D0E12]">
+          <CardContent className="p-6 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className="w-14 h-14 rounded-full overflow-hidden border border-white/[0.15] bg-[#14151B] shrink-0 flex items-center justify-center">
+                  {profileDisplay.avatarUrl && !avatarFailed ? (
+                    <img
+                      src={profileDisplay.avatarUrl}
+                      alt={profileDisplay.displayName}
+                      onError={() => setAvatarFailed(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : isAuthenticated && avatarInitial ? (
+                    <span className="font-display text-[18px] font-bold text-[#F4F1EA]">
+                      {avatarInitial}
+                    </span>
+                  ) : (
+                    <User
+                      size={22}
+                      strokeWidth={1.8}
+                      className="text-[#A3A6B1]"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-display text-[18px] font-semibold text-[#F4F1EA] truncate">
+                    {profileDisplay.displayName}
+                  </div>
+                  {profileDisplay.subtitle && (
+                    <div className="text-[13px] text-[#A3A6B1] truncate">
+                      {profileDisplay.subtitle}
+                    </div>
+                  )}
+                </div>
+              </div>
+
               {isAuthenticated ? (
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
                   onClick={logout}
-                  className="w-full"
                 >
-                  <LogOut size={14} strokeWidth={2.2} />
-                  <span>SIGN OUT</span>
+                  <LogOut size={14} strokeWidth={2} />
+                  <span>Đăng xuất</span>
                 </Button>
               ) : (
-                <Button
-                  type="button"
-                  variant="default"
-                  size="sm"
-                  asChild
-                  className="w-full"
-                >
+                <Button type="button" variant="default" size="sm" asChild>
                   <Link to="/login">
-                    <LogIn size={14} strokeWidth={2.2} />
-                    <span>SIGN IN / REGISTER ACCOUNT</span>
+                    <LogIn size={14} strokeWidth={2} />
+                    <span>Đăng nhập / Tạo tài khoản</span>
                   </Link>
                 </Button>
               )}
             </div>
-          </CardContent>
-        </Card>
 
-        {/* PostgreSQL & MovieLens Status */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-[12px]">
-              <Database size={16} className="text-[#F0EA75]" />
-              <span>POSTGRESQL & MOVIELENS DATA</span>
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-[13px] text-[#C8D0E0] leading-relaxed">
-              Storage mode:{' '}
-              <strong className="text-[#F0EA75] uppercase">
-                {feed.storageMode === 'postgres'
-                  ? 'PostgreSQL Connected'
-                  : 'In-Memory Fallback'}
-              </strong>
-            </p>
-            <p className="text-[12px] text-[#87899D] mt-2 leading-relaxed tabular-nums">
-              Catalog size:{' '}
-              <strong className="text-white">
-                {feed.engineStats.totalMovies.toLocaleString()}
-              </strong>{' '}
-              titles •{' '}
-              <strong className="text-white">
-                {feed.engineStats.totalRatings.toLocaleString()}
-              </strong>{' '}
-              community ratings.
-            </p>
-            <div className="flex items-center gap-2 mt-3 pt-3 border-t border-[#373B47] text-[11px]">
-              <Globe
-                size={14}
-                className={
-                  feed.tmdbEnabled ? 'text-[#F0EA75]' : 'text-[#87899D]'
-                }
-              />
-              <span className="text-[#C8D0E0]">
-                TMDB Global Search:{' '}
-                <strong
-                  className={feed.tmdbEnabled ? 'text-[#F0EA75]' : 'text-white'}
-                >
-                  {feed.tmdbEnabled
-                    ? 'LIVE CONNECTED'
-                    : 'NOT SET (add TMDB_API_KEY in server/.env)'}
-                </strong>
-              </span>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Hybrid Weights */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-[12px]">
-              <Cpu size={16} className="text-[#F0EA75]" />
-              <span>HYBRID AI WEIGHTS</span>
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2.5 text-[12px]">
-            {[
-              {
-                label: 'CONTENT-BASED (GENRES + TAGS + MOOD)',
-                pct: Math.round(feed.engineStats.weights.contentBased * 100),
-              },
-              {
-                label: 'ITEM-BASED COLLABORATIVE FILTERING',
-                pct: Math.round(feed.engineStats.weights.collaborative * 100),
-              },
-              {
-                label: 'COMMUNITY POPULARITY',
-                pct: Math.round(feed.engineStats.weights.popularityPrior * 100),
-              },
-            ].map((w) => (
-              <div key={w.label}>
-                <div className="flex justify-between text-[#C8D0E0] mb-1">
-                  <span className="text-[10px] tracking-wider">{w.label}</span>
-                  <span className="font-bold text-white tabular-nums">
-                    {w.pct}%
-                  </span>
+            <div className="grid grid-cols-3 gap-4 pt-5 border-t border-white/[0.08] text-center">
+              <div>
+                <div className="text-[20px] font-semibold text-[#F4F1EA] tabular-nums">
+                  {isAuthenticated ? (profileData?.ratings.length ?? 0) : '—'}
                 </div>
-                <div className="h-1.5 bg-[#131A35] rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-[#F0EA75]"
-                    style={{ width: `${w.pct}%` }}
-                  />
+                <div className="text-[12px] text-[#A3A6B1] mt-0.5">
+                  Đánh giá
                 </div>
               </div>
-            ))}
+              <div>
+                <div className="text-[20px] font-semibold text-[#F4F1EA] tabular-nums">
+                  {isAuthenticated ? (profileData?.watchlistCount ?? 0) : '—'}
+                </div>
+                <div className="text-[12px] text-[#A3A6B1] mt-0.5">
+                  Danh sách
+                </div>
+              </div>
+              <div>
+                <div className="text-[20px] font-semibold text-[#F4F1EA] tabular-nums">
+                  {isAuthenticated
+                    ? (profileData?.watchHistoryCount ?? 0)
+                    : '—'}
+                </div>
+                <div className="text-[12px] text-[#A3A6B1] mt-0.5">Đã xem</div>
+              </div>
+            </div>
+
+            {(profileDisplay.preferredGenres.length > 0 ||
+              profileDisplay.preferredMoods.length > 0) && (
+              <div className="pt-5 border-t border-white/[0.08] space-y-2.5">
+                <div className="text-[12px] font-medium text-[#A3A6B1]">
+                  Sở thích đã chọn
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {profileDisplay.preferredGenres.map((genre) => (
+                    <span
+                      key={`genre-${genre}`}
+                      className="inline-flex items-center rounded-full border border-white/[0.1] bg-[#14151B] px-3 py-1 text-[12px] text-[#F4F1EA]"
+                    >
+                      {genre}
+                    </span>
+                  ))}
+                  {profileDisplay.preferredMoods.map((mood) => (
+                    <span
+                      key={`mood-${mood}`}
+                      className="inline-flex items-center rounded-full border border-[#E5C158]/30 bg-[#E5C158]/10 px-3 py-1 text-[12px] text-[#E5C158]"
+                    >
+                      {MOOD_VI_LABELS[mood] ?? mood}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
-      </div>
+      </section>
 
-      {/* User Ratings History */}
-      {profileData && profileData.ratings.length > 0 && (
-        <Card className="mt-6 max-w-5xl">
-          <CardHeader>
-            <CardTitle className="text-[12px]">
-              YOUR RECENT RATINGS (USED FOR REAL-TIME RE-RANKING)
+      {/* Block 3: Personal Rating History */}
+      <section className="space-y-3.5">
+        <h2 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-[#F4F1EA]">
+          Lịch sử đánh giá cá nhân
+        </h2>
+        <Card className="rounded-[12px] border border-white/[0.08] bg-[#0D0E12]">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-[14px] font-medium text-[#A3A6B1]">
+              {isAuthenticated
+                ? `Các bộ phim bạn đã chấm điểm (${ratings.length})`
+                : 'Đăng nhập để xem lịch sử đánh giá'}
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-              {profileData.ratings.map((r) => (
-                <div
-                  key={r.movieId}
-                  className="flex items-center justify-between px-3 py-2 border border-[#373B47]/70 rounded-[3px] bg-[#0F1429]"
-                >
-                  <span className="text-[12px] font-bold uppercase text-white truncate pr-2">
-                    {r.movieTitle}
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[12px] font-bold text-[#F0EA75] shrink-0">
-                    <Star size={13} fill="currentColor" strokeWidth={1.75} />
-                    {r.rating}
-                  </span>
-                </div>
-              ))}
-            </div>
+            {!isAuthenticated ? (
+              <div className="flex flex-wrap items-center justify-between gap-4 py-2">
+                <p className="text-[13px] text-[#A3A6B1]">
+                  Điểm sao bạn chấm cho từng bộ phim sẽ được lưu và hiển thị tại
+                  đây sau khi đăng nhập.
+                </p>
+                <Button type="button" variant="secondary" size="sm" asChild>
+                  <Link to="/login">Đăng nhập ngay</Link>
+                </Button>
+              </div>
+            ) : ratings.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-4 py-2">
+                <p className="text-[13px] text-[#A3A6B1]">
+                  Bạn chưa chấm điểm bộ phim nào. Hãy khám phá và đánh giá phim
+                  bạn yêu thích.
+                </p>
+                <Button type="button" variant="secondary" size="sm" asChild>
+                  <Link to="/discover">Khám phá phim</Link>
+                </Button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                {ratings.map((r) => {
+                  const formattedDate = formatRatedDateVi(r.ratedAt);
+                  return (
+                    <Link
+                      key={r.movieId}
+                      to="/movie/$movieId"
+                      params={{ movieId: String(r.movieId) }}
+                      className="flex items-center justify-between gap-3 rounded-[10px] border border-white/[0.08] bg-[#070709] px-4 py-3 hover:border-white/[0.22] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-medium text-[#F4F1EA] truncate">
+                          {r.movieTitle}
+                        </div>
+                        {formattedDate && (
+                          <div className="text-[12px] text-[#6A6D78] tabular-nums mt-0.5">
+                            {formattedDate}
+                          </div>
+                        )}
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#F4F1EA] tabular-nums shrink-0">
+                        <Star
+                          size={14}
+                          fill="currentColor"
+                          className="text-[#E5C158]"
+                        />
+                        {r.rating}
+                      </span>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
           </CardContent>
         </Card>
-      )}
+      </section>
     </div>
   );
 };

@@ -1,19 +1,33 @@
 import React from 'react';
-import { SettingsPanel } from '../components/SettingsPanel';
-import { useVodShell } from '../context/VodShellContext';
+import { SettingsPanel } from '@/components/SettingsPanel';
+import { Skeleton } from '@/components/ui/skeleton';
+import { useVodShell } from '@/context/VodShellContext';
 
 export const SettingsPage: React.FC = () => {
-  const { feed, navigateToCategory } = useVodShell();
+  const { feed, selectedDevice, setSelectedDevice, navigateToCategory } =
+    useVodShell();
 
   if (!feed) {
     return (
-      <div className="pl-24 pr-10 pt-16">
-        <div className="h-48 max-w-3xl bg-[#131A35] rounded-[6px] animate-pulse" />
+      <div className="pt-24 pb-16 px-[clamp(20px,4vw,56px)] max-w-5xl mx-auto space-y-6">
+        <Skeleton className="h-9 w-64 rounded-[8px] bg-[#14151B]" />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Skeleton className="h-32 rounded-[12px] bg-[#14151B]" />
+          <Skeleton className="h-32 rounded-[12px] bg-[#14151B]" />
+          <Skeleton className="h-32 rounded-[12px] bg-[#14151B]" />
+        </div>
+        <Skeleton className="h-44 rounded-[12px] bg-[#14151B]" />
+        <Skeleton className="h-48 rounded-[12px] bg-[#14151B]" />
       </div>
     );
   }
 
   return (
-    <SettingsPanel feed={feed} onClose={() => navigateToCategory('home')} />
+    <SettingsPanel
+      feed={feed}
+      selectedDevice={selectedDevice}
+      onSelectDevice={setSelectedDevice}
+      onClose={() => navigateToCategory('home')}
+    />
   );
 };

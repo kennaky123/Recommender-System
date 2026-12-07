@@ -115,7 +115,7 @@ test('SettingsPanel and useUserProfileQuery gate profile fetch on auth and avoid
     /export function useUserProfileQuery\(\s*userId:\s*number,\s*enabled\s*=\s*true\s*\)/
   );
   assert.match(settingsSource, /useUserProfileQuery\(activeUserId,\s*isAuthenticated\)/);
-  assert.match(settingsSource, /'GUEST PASSENGER'/);
+  assert.match(settingsSource, /resolveProfileDisplay/);
   assert.doesNotMatch(settingsSource, /CLAUDE PATTERSON/);
   assert.doesNotMatch(settingsSource, /\/backdrops\/claude-patterson\.jpg/);
   // Keep explicit Demo Crew login button intact on LoginPage
