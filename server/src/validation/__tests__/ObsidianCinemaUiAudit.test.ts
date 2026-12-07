@@ -933,3 +933,38 @@ test('Stage 4 (Task 6.1): secondaryPagesHelpers handles Search sync/ensure, Gues
     }
   );
 });
+
+
+test('Stage 4 (Task 6.2): SearchPage absorbs Spotlight Search (2:3 + TMDB ensure) and MyListPage enforces Guest Guard without legacy tokens', () => {
+  const searchSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/SearchPage.tsx'), 'utf-8');
+  const myListSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/MyListPage.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#373B47|#87899D|#F0EA75|ProviderLogo|transition-all|\bpl-20\b|\bpl-24\b|PGSQL|TMDB LIVE|FULL API CATALOG|TMDB_API_KEY|server\/\.env|MY WATCHLIST & PROGRESS/i;
+
+  assert.doesNotMatch(searchSrc, forbidden, 'Legacy token, transition-all, or jargon leaked in SearchPage.tsx');
+  assert.doesNotMatch(myListSrc, forbidden, 'Legacy token, transition-all, or jargon leaked in MyListPage.tsx');
+
+  // SearchPage absorbed SearchOverlay cleanly
+  assert.doesNotMatch(searchSrc, /SearchOverlay/);
+  assert.match(searchSrc, /useSearchCatalogInfiniteQuery/);
+  assert.match(searchSrc, /CinemaMovieCard/);
+  assert.match(searchSrc, /ensureMovieInDb/);
+  assert.match(searchSrc, /needsDbEnsure/);
+  assert.match(searchSrc, /shouldSyncExternalSearchQuery/);
+  assert.match(searchSrc, /max-w-2xl/);
+  assert.match(searchSrc, /autoFocus/);
+  assert.match(searchSrc, /aria-label="Xóa từ khóa"/);
+  assert.match(searchSrc, /aspect-\[2\/3\]/);
+  assert.match(searchSrc, /grid-cols-2/);
+
+  // MyListPage guards guest mode and uses 2:3 + 16:9 CinemaMovieCard
+  assert.match(myListSrc, /useAuth/);
+  assert.match(myListSrc, /isAuthenticated/);
+  assert.match(myListSrc, /Đăng nhập để đồng bộ danh sách/);
+  assert.match(myListSrc, /CinemaMovieCard/);
+  assert.match(myListSrc, /onRemove=\{\(m\) => handleToggleMyList\(m\.id\)\}/);
+  assert.match(myListSrc, /variant="backdrop"/);
+  assert.match(myListSrc, /showProgress/);
+  assert.match(myListSrc, /to="\/discover"/);
+});

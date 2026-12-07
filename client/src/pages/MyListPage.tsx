@@ -1,36 +1,63 @@
 import React from 'react';
+import { Bookmark } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
-import { Bookmark, Play, Trash2 } from 'lucide-react';
-import { ProviderLogo } from '@/components/ProviderLogo';
-import { Badge } from '@/components/ui/badge';
+import { CinemaMovieCard } from '@/components/CinemaMovieCard';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
+import { useAuth } from '@/context/AuthContext';
 import { useVodShell } from '@/context/VodShellContext';
 
 export const MyListPage: React.FC = () => {
+  const { isAuthenticated } = useAuth();
   const { feed, navigateToMovie, launchPlayer, handleToggleMyList } =
     useVodShell();
+
+  if (!isAuthenticated) {
+    return (
+      <div className="pt-24 pb-16 px-[clamp(20px,4vw,56px)] min-h-[100dvh] flex items-center justify-center">
+        <div className="w-full max-w-lg mx-auto rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-full bg-[#14151B] border border-white/[0.08] mx-auto flex items-center justify-center text-[#E5C158]">
+            <Bookmark size={22} strokeWidth={1.8} />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-display text-[24px] font-bold tracking-[-0.02em] text-[#F4F1EA]">
+              Lưu những bộ phim bạn yêu thích
+            </h1>
+            <p className="text-[14px] text-[#A3A6B1] leading-relaxed max-w-md mx-auto">
+              Đăng nhập để lưu danh sách phim riêng và tiếp tục xem liền mạch trên
+              mọi thiết bị.
+            </p>
+          </div>
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+            <Button type="button" variant="default" size="lg" asChild>
+              <Link to="/login">Đăng nhập để đồng bộ danh sách</Link>
+            </Button>
+            <Button type="button" variant="secondary" size="lg" asChild>
+              <Link to="/discover">Khám phá phim</Link>
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const myList = feed?.myList ?? [];
   const continueWatching = feed?.continueWatching ?? [];
 
   return (
-    <div className="relative z-10 pl-20 lg:pl-24 pr-8 py-8 space-y-10 min-h-[calc(100dvh-66px)]">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#373B47] pb-4">
-        <div>
-          <h1 className="text-[22px] font-bold uppercase tracking-[0.06em] text-white flex items-center gap-2.5">
-            <Bookmark size={20} className="text-[#F0EA75]" />
-            MY WATCHLIST & PROGRESS
+    <div className="pt-24 pb-16 px-[clamp(20px,4vw,56px)] min-h-[100dvh] space-y-10">
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.08] pb-5">
+        <div className="space-y-1">
+          <h1 className="font-display text-[26px] sm:text-[32px] font-bold tracking-[-0.02em] text-[#F4F1EA]">
+            Danh sách của tôi
           </h1>
-          <p className="text-[11px] uppercase tracking-[0.1em] text-[#87899D] mt-1 tabular-nums">
-            {myList.length} SAVED IN MY LIST • {continueWatching.length} IN
-            PROGRESS
+          <p className="text-[13px] text-[#A3A6B1] tabular-nums">
+            {myList.length} phim đã lưu · {continueWatching.length} đang xem dở
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <Button type="button" variant="secondary" size="sm" asChild>
-            <Link to="/discover">DISCOVER HUB</Link>
+            <Link to="/discover">Khám phá phim</Link>
           </Button>
           <Button type="button" variant="default" size="sm" asChild>
             <Link
@@ -43,30 +70,30 @@ export const MyListPage: React.FC = () => {
                 source: 'auto',
               }}
             >
-              BROWSE FILMS
+              Phim lẻ
             </Link>
           </Button>
         </div>
-      </div>
+      </header>
 
-      {/* My Saved Watchlist */}
+      {/* Saved Watchlist (2:3 Poster Grid) */}
       <section className="space-y-4">
-        <h2 className="text-[13px] font-bold uppercase tracking-[0.08em] text-white">
-          SAVED TITLES ({myList.length})
+        <h2 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-[#F4F1EA] tabular-nums">
+          Phim đã lưu ({myList.length})
         </h2>
 
         {myList.length === 0 ? (
-          <Card className="p-8 max-w-xl">
-            <p className="text-[14px] font-bold uppercase text-white">
-              YOUR WATCHLIST IS EMPTY
+          <div className="max-w-lg rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-7 space-y-3">
+            <h3 className="font-display text-[17px] font-semibold text-[#F4F1EA]">
+              Danh sách của bạn đang trống
+            </h3>
+            <p className="text-[13px] text-[#A3A6B1] leading-relaxed">
+              Mở bất kỳ bộ phim hoặc series nào và chọn Thêm vào danh sách để
+              lưu lại xem sau.
             </p>
-            <p className="text-[13px] text-[#B8C0D4] mt-1">
-              Open any film or series and click MY LIST to save it for your
-              mission.
-            </p>
-            <div className="mt-4 flex gap-3">
+            <div className="pt-1 flex flex-wrap gap-2.5">
               <Button type="button" variant="default" size="sm" asChild>
-                <Link to="/discover">EXPLORE DISCOVER</Link>
+                <Link to="/discover">Khám phá ngay</Link>
               </Button>
               <Button type="button" variant="secondary" size="sm" asChild>
                 <Link
@@ -79,128 +106,47 @@ export const MyListPage: React.FC = () => {
                     source: 'auto',
                   }}
                 >
-                  FULL CATALOG
+                  Xem kho phim lẻ
                 </Link>
               </Button>
             </div>
-          </Card>
+          </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
             {myList.map((movie) => (
-              <div
+              <CinemaMovieCard
                 key={movie.id}
-                className="group relative aspect-video rounded-[6px] overflow-hidden bg-[#131A35] border border-[#373B47]/60 hover:border-white transition-all"
-              >
-                <button
-                  type="button"
-                  onClick={() => navigateToMovie(movie)}
-                  className="w-full h-full text-left cursor-pointer focus:outline-none"
-                >
-                  <img
-                    src={movie.backdropUrl}
-                    alt={movie.title}
-                    loading="lazy"
-                    onError={(e) => {
-                      e.currentTarget.src = '/backdrops/interstellar.jpg';
-                    }}
-                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                  />
-                  <div
-                    className="absolute inset-0"
-                    style={{
-                      background:
-                        'linear-gradient(180deg, rgba(10,14,28,0.45) 0%, rgba(10,14,28,0) 40%, rgba(8,12,24,0.92) 100%)',
-                    }}
-                  />
-                  <div className="absolute top-2.5 left-3">
-                    <ProviderLogo provider={movie.provider} size="sm" />
-                  </div>
-                  <div className="absolute bottom-2.5 left-3 right-16">
-                    <div className="text-[13px] font-bold uppercase text-white line-clamp-1">
-                      {movie.title}
-                    </div>
-                    <div className="text-[10px] text-[#B8C0D4] mt-0.5">
-                      {movie.year} • {movie.genres.slice(0, 2).join(' / ')}
-                    </div>
-                  </div>
-                </button>
-
-                <div className="absolute top-2 right-2 flex items-center gap-1.5 z-10">
-                  <button
-                    type="button"
-                    onClick={() => launchPlayer(movie, 'watch')}
-                    title="Watch now"
-                    className="p-1.5 rounded-[3px] bg-[#060914]/85 text-[#F0EA75] hover:bg-white hover:text-[#0F1429] cursor-pointer"
-                  >
-                    <Play size={13} fill="currentColor" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleMyList(movie.id)}
-                    title="Remove from My List"
-                    className="p-1.5 rounded-[3px] bg-[#060914]/85 text-[#C8D0E0] hover:bg-red-500 hover:text-white cursor-pointer"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
+                movie={movie}
+                variant="poster"
+                onSelect={navigateToMovie}
+                onQuickPlay={(m) =>
+                  launchPlayer(m, 'watch', m.lastSeason, m.lastEpisode)
+                }
+                onRemove={(m) => handleToggleMyList(m.id)}
+              />
             ))}
           </div>
         )}
       </section>
 
-      {/* Continue Watching */}
+      {/* Continue Watching (16:9 Backdrop Grid) */}
       {continueWatching.length > 0 && (
         <section className="space-y-4">
-          <h2 className="text-[13px] font-bold uppercase tracking-[0.08em] text-white">
-            CONTINUE WATCHING ({continueWatching.length})
+          <h2 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-[#F4F1EA] tabular-nums">
+            Tiếp tục xem ({continueWatching.length})
           </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
             {continueWatching.map((movie) => (
-              <button
+              <CinemaMovieCard
                 key={`cw-${movie.id}`}
-                type="button"
-                onClick={() => navigateToMovie(movie)}
-                className="group relative aspect-video rounded-[6px] overflow-hidden bg-[#131A35] text-left border border-[#373B47]/60 hover:border-white transition-all cursor-pointer"
-              >
-                <img
-                  src={movie.backdropUrl}
-                  alt={movie.title}
-                  loading="lazy"
-                  onError={(e) => {
-                    e.currentTarget.src = '/backdrops/interstellar.jpg';
-                  }}
-                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                />
-                <div
-                  className="absolute inset-0"
-                  style={{
-                    background:
-                      'linear-gradient(180deg, rgba(10,14,28,0.4) 0%, rgba(10,14,28,0) 40%, rgba(8,12,24,0.92) 100%)',
-                  }}
-                />
-                <Badge
-                  variant="gold"
-                  className="absolute top-2.5 right-3 px-1.5 text-[9px]"
-                >
-                  {Math.round(movie.progressPercent ?? 0)}%
-                </Badge>
-                <div className="absolute bottom-3 left-3 right-3">
-                  <div className="text-[13px] font-bold uppercase text-white line-clamp-1">
-                    {movie.title}
-                  </div>
-                </div>
-                {movie.progressPercent !== undefined && (
-                  <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-white/20">
-                    <div
-                      className="h-full bg-[#F0EA75]"
-                      style={{
-                        width: `${Math.min(100, Math.max(4, movie.progressPercent))}%`,
-                      }}
-                    />
-                  </div>
-                )}
-              </button>
+                movie={movie}
+                variant="backdrop"
+                showProgress
+                onSelect={navigateToMovie}
+                onQuickPlay={(m) =>
+                  launchPlayer(m, 'watch', m.lastSeason, m.lastEpisode)
+                }
+              />
             ))}
           </div>
         </section>
