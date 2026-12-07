@@ -741,3 +741,195 @@ test('Stage 1 (Final Fix Pass): Hero onWatch resumes TV series episode, CinemaMo
   assert.match(feedSrc, /Vui lòng đăng nhập/);
   assert.match(feedSrc, /onRequireAuth/);
 });
+
+
+test('Stage 4 (Task 6.1): secondaryPagesHelpers handles Search sync/ensure, Guest profile isolation, safe date formatting, and 3-step Onboarding rules', async () => {
+  const typesSrc = fs.readFileSync(path.join(CLIENT_SRC, 'types.ts'), 'utf-8');
+  assert.match(typesSrc, /preferredGenres\?:\s*string\[\]/);
+  assert.match(typesSrc, /preferredMoods\?:\s*MoodTag\[\]/);
+  assert.match(typesSrc, /onboardingCompleted\?:\s*boolean/);
+
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/secondaryPagesHelpers.ts')).href;
+  const h = (await import(modUrl)) as {
+    SEARCH_MEDIA_TYPE_OPTIONS: Array<{ value: string; label: string }>;
+    SEARCH_GENRE_OPTIONS: Array<{ value: string; label: string }>;
+    normalizeSearchFilters: (raw: {
+      q?: string;
+      genre?: string;
+      mediaType?: string;
+    }) => { q: string; genre: string; mediaType: 'all' | 'movie' | 'tv' };
+    shouldSyncExternalSearchQuery: (
+      incomingUrlQuery: string,
+      lastCommittedQuery: string
+    ) => boolean;
+    needsDbEnsure: (movie: { id: number }) => boolean;
+    SETTINGS_DEVICE_OPTIONS: Array<{
+      value: string;
+      title: string;
+      description: string;
+    }>;
+    resolveProfileDisplay: (
+      isAuthenticated: boolean,
+      profile?: {
+        name?: string | null;
+        email?: string | null;
+        avatarUrl?: string | null;
+        preferredGenres?: string[];
+        preferredMoods?: string[];
+      },
+      authUser?: {
+        name?: string | null;
+        email?: string | null;
+        avatarUrl?: string | null;
+        preferredGenres?: string[];
+        preferredMoods?: string[];
+      } | null
+    ) => {
+      displayName: string;
+      subtitle: string;
+      avatarUrl: string | null;
+      preferredGenres: string[];
+      preferredMoods: string[];
+    };
+    formatRatedDateVi: (isoDate?: string | null) => string;
+    ONBOARDING_MIN_GENRES: number;
+    ONBOARDING_STEPS: Array<{ step: number; label: string; title: string; description: string }>;
+    canAdvanceOnboardingStep: (step: 1 | 2 | 3, selectedGenresCount: number) => boolean;
+    canCompleteOnboarding: (selectedGenresCount: number, isSubmitting: boolean) => boolean;
+    canSkipOnboarding: (isSubmitting: boolean) => boolean;
+    buildOnboardingSubmitPayload: (input: {
+      skipped: boolean;
+      selectedGenres: string[];
+      selectedMood: string | null;
+      ratingsByMovie: Record<number, number>;
+    }) => {
+      skipped: boolean;
+      preferredGenres: string[];
+      preferredMoods: string[];
+      ratings: Array<{ movieId: number; rating: number }>;
+    };
+  };
+
+  // Search filters & Review Focus #1 (debounce echo guard + TMDB id <= 0 ensure)
+  assert.deepEqual(
+    h.SEARCH_MEDIA_TYPE_OPTIONS.map((o) => o.label),
+    ['Tất cả', 'Phim lẻ', 'Phim bộ']
+  );
+  assert.equal(h.SEARCH_GENRE_OPTIONS[0].value, 'ALL');
+  assert.equal(h.SEARCH_GENRE_OPTIONS[0].label, 'Tất cả');
+  assert.deepEqual(h.normalizeSearchFilters({}), {
+    q: '',
+    genre: 'ALL',
+    mediaType: 'all',
+  });
+  assert.deepEqual(
+    h.normalizeSearchFilters({ q: 'Dune', genre: 'SCI-FI', mediaType: 'invalid' }),
+    { q: 'Dune', genre: 'SCI-FI', mediaType: 'all' }
+  );
+  assert.equal(h.shouldSyncExternalSearchQuery('inter', 'inter'), false);
+  assert.equal(h.shouldSyncExternalSearchQuery('matrix', 'inter'), true);
+  assert.equal(h.needsDbEnsure({ id: -42 }), true);
+  assert.equal(h.needsDbEnsure({ id: 0 }), true);
+  assert.equal(h.needsDbEnsure({ id: 15 }), false);
+
+  // Settings devices & Review Focus #2 (strict guest isolation)
+  assert.deepEqual(
+    h.SETTINGS_DEVICE_OPTIONS.map((d) => d.value),
+    ['CABIN DISPLAY 8K', 'CREW TABLET', 'SPACE-X VR HEADSET']
+  );
+  assert.deepEqual(
+    h.resolveProfileDisplay(
+      false,
+      {
+        name: 'Claude Patterson',
+        email: 'claude@spacex.vod',
+        avatarUrl: '/backdrops/claude-patterson.jpg',
+        preferredGenres: ['Sci-Fi'],
+        preferredMoods: ['epic'],
+      },
+      {
+        name: 'Claude Patterson',
+        email: 'claude@spacex.vod',
+        avatarUrl: '/backdrops/claude-patterson.jpg',
+      }
+    ),
+    {
+      displayName: 'Khách',
+      subtitle: 'Đăng nhập để đồng bộ lịch sử xem và danh sách phim',
+      avatarUrl: null,
+      preferredGenres: [],
+      preferredMoods: [],
+    }
+  );
+  assert.deepEqual(
+    h.resolveProfileDisplay(
+      true,
+      {
+        name: 'Elena Vance',
+        email: 'elena@spacex.vod',
+        avatarUrl: '  ',
+        preferredGenres: ['Sci-Fi', 'Drama'],
+        preferredMoods: ['all', 'mind-bending'],
+      },
+      null
+    ),
+    {
+      displayName: 'Elena Vance',
+      subtitle: 'elena@spacex.vod',
+      avatarUrl: null,
+      preferredGenres: ['Sci-Fi', 'Drama'],
+      preferredMoods: ['mind-bending'],
+    }
+  );
+
+  // Review Focus #4 (safe date formatting)
+  assert.equal(h.formatRatedDateVi(null), '');
+  assert.equal(h.formatRatedDateVi('not-a-date'), '');
+  assert.match(h.formatRatedDateVi('2026-12-07T10:00:00.000Z'), /\d{2}\/\d{2}\/2026/);
+
+  // Review Focus #3 (3-step Onboarding validation & skip boundary)
+  assert.equal(h.ONBOARDING_MIN_GENRES, 2);
+  assert.equal(h.ONBOARDING_STEPS.length, 3);
+  assert.equal(h.canAdvanceOnboardingStep(1, 0), false);
+  assert.equal(h.canAdvanceOnboardingStep(1, 1), false);
+  assert.equal(h.canAdvanceOnboardingStep(1, 2), true);
+  assert.equal(h.canAdvanceOnboardingStep(2, 0), true);
+  assert.equal(h.canAdvanceOnboardingStep(3, 2), false);
+  assert.equal(h.canCompleteOnboarding(1, false), false);
+  assert.equal(h.canCompleteOnboarding(2, true), false);
+  assert.equal(h.canCompleteOnboarding(2, false), true);
+  assert.equal(h.canSkipOnboarding(false), true);
+  assert.equal(h.canSkipOnboarding(true), false);
+
+  assert.deepEqual(
+    h.buildOnboardingSubmitPayload({
+      skipped: true,
+      selectedGenres: ['Sci-Fi', 'Drama'],
+      selectedMood: 'epic',
+      ratingsByMovie: { 10: 5 },
+    }),
+    {
+      skipped: true,
+      preferredGenres: [],
+      preferredMoods: [],
+      ratings: [],
+    }
+  );
+  assert.deepEqual(
+    h.buildOnboardingSubmitPayload({
+      skipped: false,
+      selectedGenres: ['Sci-Fi', 'Drama'],
+      selectedMood: 'mind-bending',
+      ratingsByMovie: { 10: 5, 22: 4 },
+    }),
+    {
+      skipped: false,
+      preferredGenres: ['Sci-Fi', 'Drama'],
+      preferredMoods: ['mind-bending'],
+      ratings: [
+        { movieId: 10, rating: 5 },
+        { movieId: 22, rating: 4 },
+      ],
+    }
+  );
+});
