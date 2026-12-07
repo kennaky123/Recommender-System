@@ -743,6 +743,225 @@ test('Stage 1 (Final Fix Pass): Hero onWatch resumes TV series episode, CinemaMo
 });
 
 
+test('Stage 2 (Task 4.1): critiqueCopy and catalogFormat handle relaxation dedup, active counts, genre casing, and page clamping', async () => {
+  const critiqueUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/critiqueCopy.ts')).href;
+  const critiqueMod = (await import(critiqueUrl)) as {
+    formatRelaxedMessage: (constraints: string[]) => string;
+    hasActiveCritiqueFilters?: (c: Record<string, unknown>) => boolean;
+    countActiveCritiqueFilters?: (c: Record<string, unknown>) => number;
+  };
+
+  assert.equal(critiqueMod.formatRelaxedMessage([]), '');
+  assert.equal(
+    critiqueMod.formatRelaxedMessage([
+      '  Đã mở rộng thời lượng lên <= 120 phút để có thêm lựa chọn phù hợp  ',
+      'Đã mở rộng   thời lượng lên <= 120 phút để có thêm lựa chọn phù hợp',
+    ]),
+    'Đã mở rộng thời lượng lên <= 120 phút để có thêm lựa chọn phù hợp'
+  );
+  assert.equal(
+    critiqueMod.formatRelaxedMessage(['preferHiddenGem', 'minYear', 'maxRuntime']),
+    'Đã nới lỏng nhẹ ưu tiên phim ít phổ biến, mốc năm phát hành, giới hạn thời lượng để giữ đủ lựa chọn phù hợp cho bạn.'
+  );
+  assert.doesNotMatch(
+    critiqueMod.formatRelaxedMessage(['Đã mở rộng năm phát hành từ 2013 trở lại đây', 'secondary']),
+    /Đã nới lỏng nhẹ Đã/
+  );
+
+  assert.equal(typeof critiqueMod.hasActiveCritiqueFilters, 'function');
+  assert.equal(typeof critiqueMod.countActiveCritiqueFilters, 'function');
+  assert.equal(critiqueMod.hasActiveCritiqueFilters!({}), false);
+  assert.equal(critiqueMod.hasActiveCritiqueFilters!({ mood: 'all' }), false);
+  assert.equal(critiqueMod.countActiveCritiqueFilters!({ mood: 'all', genre: 'ALL' }), 0);
+  assert.equal(
+    critiqueMod.hasActiveCritiqueFilters!({
+      maxRuntimeMinutes: 95,
+      minYear: 2018,
+      preferHiddenGem: true,
+      genre: 'Sci-Fi',
+      mood: 'mind-bending',
+    }),
+    true
+  );
+  assert.equal(
+    critiqueMod.countActiveCritiqueFilters!({
+      maxRuntimeMinutes: 95,
+      minYear: 2018,
+      preferHiddenGem: true,
+      genre: 'Sci-Fi',
+      mood: 'mind-bending',
+    }),
+    5
+  );
+
+  const catalogUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/catalogFormat.ts')).href;
+  const catMod = (await import(catalogUrl)) as {
+    CATALOG_GENRES: Array<{ value: string; label: string }>;
+    CATALOG_CATEGORY_TITLES: Record<'all' | 'films' | 'shows', string>;
+    CATALOG_SORT_LABELS: Record<'popular' | 'newest' | 'title', string>;
+    CATALOG_SOURCE_LABELS: Record<'auto' | 'tmdb', string>;
+    normalizeCatalogGenre: (raw?: string | null) => string;
+    getCatalogGenreLabel: (raw?: string | null) => string;
+    clampCatalogPage: (page: number, totalPages: number) => number;
+    formatPaginationSummary: (page: number, totalPages: number) => string;
+  };
+
+  assert.equal(catMod.CATALOG_CATEGORY_TITLES.films, 'Phim lẻ');
+  assert.equal(catMod.CATALOG_CATEGORY_TITLES.shows, 'Phim bộ');
+  assert.equal(catMod.CATALOG_CATEGORY_TITLES.all, 'Danh mục phim');
+  assert.deepEqual(catMod.CATALOG_SORT_LABELS, {
+    popular: 'Phổ biến',
+    newest: 'Mới nhất',
+    title: 'A–Z',
+  });
+  assert.deepEqual(catMod.CATALOG_SOURCE_LABELS, {
+    auto: 'Kho tuyển chọn',
+    tmdb: 'TMDB',
+  });
+  assert.equal(catMod.CATALOG_GENRES[0]?.label, 'Tất cả');
+  assert.equal(catMod.normalizeCatalogGenre('Sci-Fi'), 'SCI-FI');
+  assert.equal(catMod.normalizeCatalogGenre('  drama  '), 'DRAMA');
+  assert.equal(catMod.normalizeCatalogGenre(''), 'ALL');
+  assert.equal(catMod.normalizeCatalogGenre('UnknownGenre'), 'ALL');
+  assert.equal(catMod.getCatalogGenreLabel('SCI-FI'), 'Sci-Fi');
+  assert.equal(catMod.getCatalogGenreLabel('all'), 'Tất cả');
+  assert.equal(catMod.clampCatalogPage(0, 5), 1);
+  assert.equal(catMod.clampCatalogPage(99, 5), 5);
+  assert.equal(catMod.clampCatalogPage(Number.NaN, 0), 1);
+  assert.equal(catMod.formatPaginationSummary(2, 12), 'Trang 2 / 12');
+  assert.equal(catMod.formatPaginationSummary(9, 4), 'Trang 4 / 4');
+});
+
+
+test('Stage 2 (Task 4.2): CritiqueBar and DiscoverPage implement Obsidian Cinema Critique Dock, 2:3 CinemaMovieCard grid, stale-request guard, and Silent Telemetry', () => {
+  const critiqueSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CritiqueBar.tsx'), 'utf-8');
+  const discoverSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/DiscoverPage.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#373B47|#87899D|#F0EA75|transition-all|ProviderLogo|% MATCH|TINH CHỈNH NHU CẦU XEM NHANH|DISCOVER BY GENRE|CABIN MOOD PRESETS|TOP COMMUNITY RATED|OPEN FULL SEARCH|VIEW FULL CATALOG|\bpl-20\b|\bpl-24\b/i;
+
+  assert.doesNotMatch(critiqueSrc, forbidden, 'Legacy token, transition-all, or banned copy leaked in CritiqueBar.tsx');
+  assert.doesNotMatch(discoverSrc, forbidden, 'Legacy token, transition-all, or banned copy leaked in DiscoverPage.tsx');
+
+  // CritiqueBar: Obsidian Cinema Dock, mobile collapse, Vietnamese chips & amber relaxation banner
+  assert.match(critiqueSrc, /bg-\[#0D0E12\]/);
+  assert.match(critiqueSrc, /rounded-\[12px\]/);
+  assert.match(critiqueSrc, /Tìm phim đúng ý lúc này/);
+  assert.match(critiqueSrc, /Dưới 95 phút/);
+  assert.match(critiqueSrc, /Dưới 120 phút/);
+  assert.match(critiqueSrc, /Từ 2018 trở lại/);
+  assert.match(critiqueSrc, /Từ 2010 trở lại/);
+  assert.match(critiqueSrc, /Ít người biết/);
+  assert.match(critiqueSrc, /MOOD_VI_LABELS/);
+  assert.match(critiqueSrc, /countActiveCritiqueFilters/);
+  assert.match(critiqueSrc, /hasActiveCritiqueFilters/);
+  assert.match(critiqueSrc, /aria-expanded/);
+  assert.match(critiqueSrc, /aria-pressed/);
+  assert.match(critiqueSrc, /bg-\[#E5C158\]\/10/);
+  assert.match(critiqueSrc, /border-\[#E5C158\]\/25/);
+  assert.match(critiqueSrc, /formatRelaxedMessage/);
+
+  // DiscoverPage: 2:3 CinemaMovieCard grid, stale-request guard, error retry & Silent Telemetry
+  assert.match(discoverSrc, /CinemaMovieCard/);
+  assert.match(discoverSrc, /variant="poster"/);
+  assert.match(discoverSrc, /grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6/);
+  assert.match(discoverSrc, /aspect-\[2\/3\]/);
+  assert.match(discoverSrc, /requestSeqRef/);
+  assert.match(discoverSrc, /hover_focus/);
+  assert.match(discoverSrc, /eventType:\s*'click'/);
+  assert.match(discoverSrc, /sessionId:\s*movie\.sessionId/);
+  assert.match(discoverSrc, /impressionId:\s*movie\.impressionId/);
+  assert.match(discoverSrc, /MOOD_VI_LABELS/);
+  assert.match(discoverSrc, /Thử lại/);
+  assert.match(discoverSrc, /Được yêu thích nhất/);
+});
+
+
+test('Stage 2 (Task 4.3): CatalogPage removes HeroPreview and FullCatalogGrid renders 2:3 CinemaMovieCard, single-row filter bar, and Vietnamese pagination', () => {
+  const gridSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/FullCatalogGrid.tsx'), 'utf-8');
+  const catalogSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/CatalogPage.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#373B47|#87899D|#F0EA75|transition-all|ProviderLogo|spacex-card-focused|PGSQL MOVIELENS|FULL API CATALOG|TMDB LIVE|NO TITLES IN THIS FILTER|\bpl-20\b|\bpl-24\b/i;
+
+  assert.doesNotMatch(gridSrc, forbidden, 'Legacy token, transition-all, or banned label leaked in FullCatalogGrid.tsx');
+  assert.doesNotMatch(catalogSrc, forbidden, 'Legacy token or banned pattern leaked in CatalogPage.tsx');
+
+  // CatalogPage drops HeroPreview & MoodFilterBar, normalizes genre & wires quick-play telemetry
+  assert.doesNotMatch(catalogSrc, /HeroPreview|MoodFilterBar/);
+  assert.match(catalogSrc, /FullCatalogGrid/);
+  assert.match(catalogSrc, /normalizeCatalogGenre/);
+  assert.match(catalogSrc, /onChangeMood/);
+  assert.match(catalogSrc, /onResetAllFilters/);
+  assert.match(catalogSrc, /onQuickPlay/);
+  assert.match(catalogSrc, /eventType:\s*'click'/);
+
+  // FullCatalogGrid: compact header, single-row filter bar, 2:3 grid, resettable empty state, pagination
+  assert.match(gridSrc, /CATALOG_CATEGORY_TITLES/);
+  assert.match(gridSrc, /CATALOG_GENRES/);
+  assert.match(gridSrc, /CATALOG_SORT_LABELS/);
+  assert.match(gridSrc, /CATALOG_SOURCE_LABELS/);
+  assert.match(gridSrc, /MOOD_VI_LABELS/);
+  assert.match(gridSrc, /normalizeCatalogGenre/);
+  assert.match(gridSrc, /clampCatalogPage/);
+  assert.match(gridSrc, /formatPaginationSummary/);
+  assert.match(gridSrc, /CinemaMovieCard/);
+  assert.match(gridSrc, /variant="poster"/);
+  assert.match(gridSrc, /grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6/);
+  assert.match(gridSrc, /aspect-\[2\/3\]/);
+  assert.match(gridSrc, /Đặt lại bộ lọc/);
+  assert.match(gridSrc, /Không thể tải danh mục lúc này/);
+  assert.match(gridSrc, /Trước/);
+  assert.match(gridSrc, /Sau/);
+});
+
+
+test('Stage 2 (Final Fix Pass): DiscoverPage clears stale critiqueResult on filter switch, CritiqueBar allows mid-flight reset, and FullCatalogGrid clamps out-of-range page', async () => {
+  // 1. CritiqueBar must NOT disable Đặt lại while isLoading so mid-flight reset works
+  const critiqueSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CritiqueBar.tsx'), 'utf-8');
+  assert.doesNotMatch(
+    critiqueSrc,
+    /disabled=\{isLoading\}/,
+    'CritiqueBar Đặt lại button must stay enabled during in-flight requests'
+  );
+
+  // 2. DiscoverPage must clear previous critiqueResult on new non-empty critique and must not gate critiqueError on critiqueItems.length === 0
+  const discoverSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/DiscoverPage.tsx'), 'utf-8');
+  assert.match(
+    discoverSrc,
+    /const handleApplyCritique[\s\S]*?setCritiqueError\(null\);\s*setCritiqueResult\(null\);/,
+    'handleApplyCritique must clear previous critiqueResult before starting a new filter request'
+  );
+  assert.doesNotMatch(
+    discoverSrc,
+    /critiqueError\s*&&\s*critiqueItems\.length\s*===\s*0/,
+    'critiqueError must not be suppressed when stale critiqueItems exist'
+  );
+
+  // 3. catalogFormat + FullCatalogGrid out-of-range page clamping (?page=999)
+  const catalogUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/catalogFormat.ts')).href;
+  const catMod = (await import(catalogUrl)) as {
+    sanitizeRequestedCatalogPage?: (rawPage?: number | null) => number;
+    isOutOfRangeCatalogPage?: (requestedPage: number, totalPages: number, total: number) => boolean;
+  };
+  assert.equal(typeof catMod.sanitizeRequestedCatalogPage, 'function');
+  assert.equal(typeof catMod.isOutOfRangeCatalogPage, 'function');
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(0), 1);
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(-5), 1);
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(Number.NaN), 1);
+  assert.equal(catMod.sanitizeRequestedCatalogPage!(999), 999);
+  assert.equal(catMod.isOutOfRangeCatalogPage!(999, 5, 100), true);
+  assert.equal(catMod.isOutOfRangeCatalogPage!(5, 5, 100), false);
+  assert.equal(catMod.isOutOfRangeCatalogPage!(999, 1, 0), false);
+
+  const gridSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/FullCatalogGrid.tsx'), 'utf-8');
+  assert.match(gridSrc, /sanitizeRequestedCatalogPage/);
+  assert.match(gridSrc, /isOutOfRangeCatalogPage/);
+  assert.match(gridSrc, /isPlaceholderData/);
+  assert.match(gridSrc, /Đến trang cuối/);
+});
+
+
 test('Stage 3 (Task 5.1): detailPlayerFormat handles TMDB leak sanitization, safe detail merge, season/episode resume, VidLink URLs, and strict origin postMessage parsing', async () => {
   const apiSrc = fs.readFileSync(path.join(CLIENT_SRC, 'api.ts'), 'utf-8');
   assert.doesNotMatch(
@@ -1148,5 +1367,425 @@ test('Stage 3 (Final Fix Pass): sanitizeMatchReason strips TMDB LIVE leaks, seri
       1
     ),
     { watchedSeconds: 0, durationSeconds: 3600, season: 1, episode: 1 }
+  );
+});
+
+
+test('Stage 4 (Task 6.1): secondaryPagesHelpers handles Search sync/ensure, Guest profile isolation, safe date formatting, and 3-step Onboarding rules', async () => {
+  const typesSrc = fs.readFileSync(path.join(CLIENT_SRC, 'types.ts'), 'utf-8');
+  assert.match(typesSrc, /preferredGenres\?:\s*string\[\]/);
+  assert.match(typesSrc, /preferredMoods\?:\s*MoodTag\[\]/);
+  assert.match(typesSrc, /onboardingCompleted\?:\s*boolean/);
+
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/secondaryPagesHelpers.ts')).href;
+  const h = (await import(modUrl)) as {
+    SEARCH_MEDIA_TYPE_OPTIONS: Array<{ value: string; label: string }>;
+    SEARCH_GENRE_OPTIONS: Array<{ value: string; label: string }>;
+    normalizeSearchFilters: (raw: {
+      q?: string;
+      genre?: string;
+      mediaType?: string;
+    }) => { q: string; genre: string; mediaType: 'all' | 'movie' | 'tv' };
+    shouldSyncExternalSearchQuery: (
+      incomingUrlQuery: string,
+      lastCommittedQuery: string
+    ) => boolean;
+    needsDbEnsure: (movie: { id: number }) => boolean;
+    SETTINGS_DEVICE_OPTIONS: Array<{
+      value: string;
+      title: string;
+      description: string;
+    }>;
+    resolveProfileDisplay: (
+      isAuthenticated: boolean,
+      profile?: {
+        name?: string | null;
+        email?: string | null;
+        avatarUrl?: string | null;
+        preferredGenres?: string[];
+        preferredMoods?: string[];
+      },
+      authUser?: {
+        name?: string | null;
+        email?: string | null;
+        avatarUrl?: string | null;
+        preferredGenres?: string[];
+        preferredMoods?: string[];
+      } | null
+    ) => {
+      displayName: string;
+      subtitle: string;
+      avatarUrl: string | null;
+      preferredGenres: string[];
+      preferredMoods: string[];
+    };
+    formatRatedDateVi: (isoDate?: string | null) => string;
+    ONBOARDING_MIN_GENRES: number;
+    ONBOARDING_STEPS: Array<{ step: number; label: string; title: string; description: string }>;
+    canAdvanceOnboardingStep: (step: 1 | 2 | 3, selectedGenresCount: number) => boolean;
+    canCompleteOnboarding: (selectedGenresCount: number, isSubmitting: boolean) => boolean;
+    canSkipOnboarding: (isSubmitting: boolean) => boolean;
+    buildOnboardingSubmitPayload: (input: {
+      skipped: boolean;
+      selectedGenres: string[];
+      selectedMood: string | null;
+      ratingsByMovie: Record<number, number>;
+    }) => {
+      skipped: boolean;
+      preferredGenres: string[];
+      preferredMoods: string[];
+      ratings: Array<{ movieId: number; rating: number }>;
+    };
+  };
+
+  // Search filters & Review Focus #1 (debounce echo guard + TMDB id <= 0 ensure)
+  assert.deepEqual(
+    h.SEARCH_MEDIA_TYPE_OPTIONS.map((o) => o.label),
+    ['Tất cả', 'Phim lẻ', 'Phim bộ']
+  );
+  assert.equal(h.SEARCH_GENRE_OPTIONS[0].value, 'ALL');
+  assert.equal(h.SEARCH_GENRE_OPTIONS[0].label, 'Tất cả');
+  assert.deepEqual(h.normalizeSearchFilters({}), {
+    q: '',
+    genre: 'ALL',
+    mediaType: 'all',
+  });
+  assert.deepEqual(
+    h.normalizeSearchFilters({ q: 'Dune', genre: 'SCI-FI', mediaType: 'invalid' }),
+    { q: 'Dune', genre: 'SCI-FI', mediaType: 'all' }
+  );
+  assert.equal(h.shouldSyncExternalSearchQuery('inter', 'inter'), false);
+  assert.equal(h.shouldSyncExternalSearchQuery('matrix', 'inter'), true);
+  assert.equal(h.needsDbEnsure({ id: -42 }), true);
+  assert.equal(h.needsDbEnsure({ id: 0 }), true);
+  assert.equal(h.needsDbEnsure({ id: 15 }), false);
+
+  // Settings devices & Review Focus #2 (strict guest isolation)
+  assert.deepEqual(
+    h.SETTINGS_DEVICE_OPTIONS.map((d) => d.value),
+    ['CABIN DISPLAY 8K', 'CREW TABLET', 'SPACE-X VR HEADSET']
+  );
+  assert.deepEqual(
+    h.resolveProfileDisplay(
+      false,
+      {
+        name: 'Claude Patterson',
+        email: 'claude@spacex.vod',
+        avatarUrl: '/backdrops/claude-patterson.jpg',
+        preferredGenres: ['Sci-Fi'],
+        preferredMoods: ['epic'],
+      },
+      {
+        name: 'Claude Patterson',
+        email: 'claude@spacex.vod',
+        avatarUrl: '/backdrops/claude-patterson.jpg',
+      }
+    ),
+    {
+      displayName: 'Khách',
+      subtitle: 'Đăng nhập để đồng bộ lịch sử xem và danh sách phim',
+      avatarUrl: null,
+      preferredGenres: [],
+      preferredMoods: [],
+    }
+  );
+  assert.deepEqual(
+    h.resolveProfileDisplay(
+      true,
+      {
+        name: 'Elena Vance',
+        email: 'elena@spacex.vod',
+        avatarUrl: '  ',
+        preferredGenres: ['Sci-Fi', 'Drama'],
+        preferredMoods: ['all', 'mind-bending'],
+      },
+      null
+    ),
+    {
+      displayName: 'Elena Vance',
+      subtitle: 'elena@spacex.vod',
+      avatarUrl: null,
+      preferredGenres: ['Sci-Fi', 'Drama'],
+      preferredMoods: ['mind-bending'],
+    }
+  );
+
+  // Review Focus #4 (safe date formatting)
+  assert.equal(h.formatRatedDateVi(null), '');
+  assert.equal(h.formatRatedDateVi('not-a-date'), '');
+  assert.match(h.formatRatedDateVi('2026-12-07T10:00:00.000Z'), /\d{2}\/\d{2}\/2026/);
+
+  // Review Focus #3 (3-step Onboarding validation & skip boundary)
+  assert.equal(h.ONBOARDING_MIN_GENRES, 2);
+  assert.equal(h.ONBOARDING_STEPS.length, 3);
+  assert.equal(h.canAdvanceOnboardingStep(1, 0), false);
+  assert.equal(h.canAdvanceOnboardingStep(1, 1), false);
+  assert.equal(h.canAdvanceOnboardingStep(1, 2), true);
+  assert.equal(h.canAdvanceOnboardingStep(2, 0), true);
+  assert.equal(h.canAdvanceOnboardingStep(3, 2), false);
+  assert.equal(h.canCompleteOnboarding(1, false), false);
+  assert.equal(h.canCompleteOnboarding(2, true), false);
+  assert.equal(h.canCompleteOnboarding(2, false), true);
+  assert.equal(h.canSkipOnboarding(false), true);
+  assert.equal(h.canSkipOnboarding(true), false);
+
+  assert.deepEqual(
+    h.buildOnboardingSubmitPayload({
+      skipped: true,
+      selectedGenres: ['Sci-Fi', 'Drama'],
+      selectedMood: 'epic',
+      ratingsByMovie: { 10: 5 },
+    }),
+    {
+      skipped: true,
+      preferredGenres: [],
+      preferredMoods: [],
+      ratings: [],
+    }
+  );
+  assert.deepEqual(
+    h.buildOnboardingSubmitPayload({
+      skipped: false,
+      selectedGenres: ['Sci-Fi', 'Drama'],
+      selectedMood: 'mind-bending',
+      ratingsByMovie: { 10: 5, 22: 4 },
+    }),
+    {
+      skipped: false,
+      preferredGenres: ['Sci-Fi', 'Drama'],
+      preferredMoods: ['mind-bending'],
+      ratings: [
+        { movieId: 10, rating: 5 },
+        { movieId: 22, rating: 4 },
+      ],
+    }
+  );
+});
+
+
+test('Stage 4 (Task 6.2): SearchPage absorbs Spotlight Search (2:3 + TMDB ensure) and MyListPage enforces Guest Guard without legacy tokens', () => {
+  const searchSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/SearchPage.tsx'), 'utf-8');
+  const myListSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/MyListPage.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#373B47|#87899D|#F0EA75|ProviderLogo|transition-all|\bpl-20\b|\bpl-24\b|PGSQL|TMDB LIVE|FULL API CATALOG|TMDB_API_KEY|server\/\.env|MY WATCHLIST & PROGRESS/i;
+
+  assert.doesNotMatch(searchSrc, forbidden, 'Legacy token, transition-all, or jargon leaked in SearchPage.tsx');
+  assert.doesNotMatch(myListSrc, forbidden, 'Legacy token, transition-all, or jargon leaked in MyListPage.tsx');
+
+  // SearchPage absorbed SearchOverlay cleanly
+  assert.doesNotMatch(searchSrc, /SearchOverlay/);
+  assert.match(searchSrc, /useSearchCatalogInfiniteQuery/);
+  assert.match(searchSrc, /CinemaMovieCard/);
+  assert.match(searchSrc, /ensureMovieInDb/);
+  assert.match(searchSrc, /needsDbEnsure/);
+  assert.match(searchSrc, /shouldSyncExternalSearchQuery/);
+  assert.match(searchSrc, /max-w-2xl/);
+  assert.match(searchSrc, /autoFocus/);
+  assert.match(searchSrc, /aria-label="Xóa từ khóa"/);
+  assert.match(searchSrc, /aspect-\[2\/3\]/);
+  assert.match(searchSrc, /grid-cols-2/);
+
+  // MyListPage guards guest mode and uses 2:3 + 16:9 CinemaMovieCard
+  assert.match(myListSrc, /useAuth/);
+  assert.match(myListSrc, /isAuthenticated/);
+  assert.match(myListSrc, /Đăng nhập để đồng bộ danh sách/);
+  assert.match(myListSrc, /CinemaMovieCard/);
+  assert.match(myListSrc, /onRemove=\{\(m\) => handleToggleMyList\(m\.id\)\}/);
+  assert.match(myListSrc, /variant="backdrop"/);
+  assert.match(myListSrc, /showProgress/);
+  assert.match(myListSrc, /to="\/discover"/);
+});
+
+
+test('Stage 4 (Task 6.3): SettingsPanel & SettingsPage render 3 pure VOD blocks, keep auth guard, and remove DB/AI weight panels', () => {
+  const settingsPageSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/SettingsPage.tsx'), 'utf-8');
+  const settingsSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/SettingsPanel.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#373B47|#87899D|#F0EA75|transition-all|\bpl-20\b|\bpl-24\b|HYBRID AI WEIGHTS|POSTGRESQL & MOVIELENS|CABIN SYSTEM|TMDB_API_KEY|USED FOR REAL-TIME RE-RANKING|GUEST PASSENGER|CLAUDE PATTERSON|claude-patterson\.jpg/i;
+
+  assert.doesNotMatch(settingsPageSrc, forbidden, 'Legacy token or padding leaked in SettingsPage.tsx');
+  assert.doesNotMatch(settingsSrc, forbidden, 'Legacy token, jargon, or guest leak in SettingsPanel.tsx');
+
+  assert.match(settingsPageSrc, /selectedDevice/);
+  assert.match(settingsPageSrc, /setSelectedDevice/);
+
+  assert.match(settingsSrc, /useUserProfileQuery\(activeUserId,\s*isAuthenticated\)/);
+  assert.match(settingsSrc, /const\s+profileData\s*=\s*isAuthenticated\s*\?\s*rawProfileData\s*:\s*undefined/);
+  assert.match(settingsSrc, /SETTINGS_DEVICE_OPTIONS/);
+  assert.match(settingsSrc, /resolveProfileDisplay/);
+  assert.match(settingsSrc, /formatRatedDateVi/);
+  assert.match(settingsSrc, /MOOD_VI_LABELS/);
+  assert.match(settingsSrc, /Thiết bị phát mặc định/);
+  assert.match(settingsSrc, /Hồ sơ người xem/);
+  assert.match(settingsSrc, /Lịch sử đánh giá cá nhân/);
+  assert.match(settingsSrc, /to="\/movie\/\$movieId"/);
+  assert.match(settingsSrc, /#E5C158/);
+  assert.doesNotMatch(
+    settingsSrc,
+    /feed\.engineStats\.userRatingsCount|feed\.myList\.length|feed\.continueWatching\.length/,
+    'SettingsPanel must not leak user #1 feed counters into guest mode'
+  );
+});
+
+
+test('Stage 4 (Task 6.4): LoginPage, RegisterPage, authSchemas, and NotFoundPage adopt Obsidian Cinema dark theater layout', () => {
+  const loginSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/LoginPage.tsx'), 'utf-8');
+  const registerSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/RegisterPage.tsx'), 'utf-8');
+  const notFoundSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/NotFoundPage.tsx'), 'utf-8');
+  const schemaSrc = fs.readFileSync(path.join(CLIENT_SRC, 'schemas/authSchemas.ts'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#373B47|#87899D|#F0EA75|transition-all|\bpl-20\b|\bpl-24\b|CREW AUTHENTICATION|DRAGON LINK|NEW PASSENGER ENROLLMENT|CABIN PROFILE|Hybrid AI|AI recommendations|CLAUDE PATTERSON|TELEMETRY SIGNAL LOST|SECTOR NOT FOUND|HOME DECK|orbital catalog/i;
+
+  for (const [name, src] of [
+    ['LoginPage.tsx', loginSrc],
+    ['RegisterPage.tsx', registerSrc],
+    ['NotFoundPage.tsx', notFoundSrc],
+  ] as const) {
+    assert.doesNotMatch(src, forbidden, `Legacy token or jargon leaked in ${name}`);
+  }
+
+  assert.match(loginSrc, /max-w-\[420px\]/);
+  assert.match(loginSrc, /SpaceXWordmark/);
+  assert.match(loginSrc, /blur-2xl/);
+  assert.match(loginSrc, /opacity-25/);
+  assert.match(loginSrc, /#0D0E12/);
+  assert.match(loginSrc, /#E5484D/);
+  assert.match(loginSrc, /fillDemo/);
+  assert.match(loginSrc, /Dùng tài khoản demo/);
+  assert.match(loginSrc, /navigate\(\{\s*to:\s*'\/'\s*\}\)/);
+
+  assert.match(registerSrc, /max-w-\[420px\]/);
+  assert.match(registerSrc, /SpaceXWordmark/);
+  assert.match(registerSrc, /blur-2xl/);
+  assert.match(registerSrc, /opacity-25/);
+  assert.match(registerSrc, /#0D0E12/);
+  assert.match(registerSrc, /#E5484D/);
+  assert.match(registerSrc, /navigate\(\{\s*to:\s*'\/'\s*\}\)/);
+
+  assert.match(notFoundSrc, /404 — Không tìm thấy nội dung/);
+  assert.match(notFoundSrc, /Về trang chủ/);
+
+  assert.match(schemaSrc, /Email không hợp lệ|Vui lòng nhập email/);
+});
+
+
+test('Stage 4 (Task 6.5): OnboardingModal implements 3-step wizard with 2:3 posters, skip guard, and Obsidian Cinema tokens', () => {
+  const onboardingSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/OnboardingModal.tsx'), 'utf-8');
+
+  const forbidden =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#04060D|#373B47|#87899D|#F0EA75|transition-all|aspect-video|TÀU SPACE-X|CHÀO MỪNG LÊN TÀU/i;
+
+  assert.doesNotMatch(onboardingSrc, forbidden, 'Legacy token, 16:9 card, transition-all, or cabin copy leaked in OnboardingModal.tsx');
+
+  assert.match(onboardingSrc, /ONBOARDING_STEPS/);
+  assert.match(onboardingSrc, /canAdvanceOnboardingStep/);
+  assert.match(onboardingSrc, /canCompleteOnboarding/);
+  assert.match(onboardingSrc, /canSkipOnboarding/);
+  assert.match(onboardingSrc, /buildOnboardingSubmitPayload/);
+  assert.match(onboardingSrc, /MOOD_VI_LABELS/);
+  assert.match(onboardingSrc, /resolveCinemaImage/);
+  assert.match(onboardingSrc, /applyImageFallbackOnce/);
+  assert.match(onboardingSrc, /max-w-3xl/);
+  assert.match(onboardingSrc, /bg-\[#0D0E12\]/);
+  assert.match(onboardingSrc, /aspect-\[2\/3\]/);
+  assert.match(onboardingSrc, /object-\[50%_20%\]/);
+  assert.match(onboardingSrc, /Bỏ qua lúc này/);
+  assert.match(onboardingSrc, /Hoàn tất & Bắt đầu xem/);
+  assert.match(onboardingSrc, /#E5C158/);
+  assert.match(onboardingSrc, /setStep\(1\)/);
+  assert.match(onboardingSrc, /if\s*\(\s*!isOpen\s*&&\s*canSkipOnboarding\(completeMutation\.isPending\)\s*\)/);
+});
+
+
+test('Stage 4 (Final Fix Pass): MyListPage auth/feed loading & error guards, OnboardingModal userProfileRoot invalidation + field merge, SearchPage isError/loading subtitle & debounce clear-race protection', async () => {
+  // Fix #1: MyListPage guards isAuthLoading, feed loading skeleton, and feed error retry
+  const myListSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/MyListPage.tsx'), 'utf-8');
+  assert.match(myListSrc, /isAuthLoading/);
+  assert.match(myListSrc, /\bloading\b/);
+  assert.match(myListSrc, /\berror\b/);
+  assert.match(myListSrc, /Skeleton/);
+  assert.match(myListSrc, /if\s*\(\s*isAuthLoading\s*\|\|\s*\(isAuthenticated\s*&&\s*loading\s*&&\s*!feed\)\s*\)/);
+  assert.match(myListSrc, /if\s*\(\s*isAuthenticated\s*&&\s*error\s*&&\s*!feed\s*\)/);
+
+  // Fix #2: OnboardingModal invalidates userProfileRoot and resolveProfileDisplay merges per-field preferences from authUser
+  const onboardingSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/OnboardingModal.tsx'), 'utf-8');
+  assert.match(onboardingSrc, /vodQueryKeys\.userProfileRoot\(\)/);
+
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/secondaryPagesHelpers.ts')).href;
+  const h = (await import(modUrl)) as {
+    resolveProfileDisplay: (
+      isAuthenticated: boolean,
+      profile?: {
+        name?: string | null;
+        email?: string | null;
+        avatarUrl?: string | null;
+        preferredGenres?: string[];
+        preferredMoods?: string[];
+      },
+      authUser?: {
+        name?: string | null;
+        email?: string | null;
+        avatarUrl?: string | null;
+        preferredGenres?: string[];
+        preferredMoods?: string[];
+      } | null
+    ) => {
+      displayName: string;
+      subtitle: string;
+      avatarUrl: string | null;
+      preferredGenres: string[];
+      preferredMoods: string[];
+    };
+    shouldSyncExternalSearchQuery: (
+      incomingUrlQuery: string,
+      lastCommittedQuery: string,
+      isClearPending?: boolean
+    ) => boolean;
+  };
+
+  assert.deepEqual(
+    h.resolveProfileDisplay(
+      true,
+      {
+        name: 'Elena Vance',
+        email: 'elena@spacex.vod',
+        avatarUrl: '',
+      },
+      {
+        name: 'Elena Vance',
+        email: 'elena@spacex.vod',
+        preferredGenres: ['Sci-Fi', 'Drama'],
+        preferredMoods: ['mind-bending'],
+      }
+    ),
+    {
+      displayName: 'Elena Vance',
+      subtitle: 'elena@spacex.vod',
+      avatarUrl: null,
+      preferredGenres: ['Sci-Fi', 'Drama'],
+      preferredMoods: ['mind-bending'],
+    }
+  );
+
+  // Fix #3: SearchPage handles isError with refetch and avoids 0-results flash while isPending
+  const searchSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/SearchPage.tsx'), 'utf-8');
+  assert.match(searchSrc, /\bisError\b/);
+  assert.match(searchSrc, /\brefetch\b/);
+  assert.match(searchSrc, /Đang tìm kiếm\.\.\./);
+  assert.match(searchSrc, /Thử lại/);
+
+  // Fix #4: SearchPage removes incomingFilters from debounce deps and blocks stale clear-race echo
+  assert.equal(h.shouldSyncExternalSearchQuery('dune', '', true), false);
+  assert.equal(h.shouldSyncExternalSearchQuery('', '', true), false);
+  assert.equal(h.shouldSyncExternalSearchQuery('matrix', 'inter', false), true);
+  assert.match(searchSrc, /debounceTimerRef/);
+  assert.match(searchSrc, /pendingClearRef/);
+  assert.doesNotMatch(
+    searchSrc,
+    /\},\s*\[query,\s*genre,\s*mediaType,\s*incomingFilters,\s*navigate\]\)/,
+    'Debounce effect must not depend on incomingFilters'
   );
 });
