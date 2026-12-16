@@ -7,6 +7,7 @@ import {
 import type { RecommendedMovie } from '@/types';
 
 export interface ContentRowProps {
+  rowKey?: string;
   title: string;
   subtitle?: string;
   items: RecommendedMovie[];
@@ -22,6 +23,7 @@ export interface ContentRowProps {
 }
 
 export const ContentRow: React.FC<ContentRowProps> = ({
+  rowKey,
   title,
   subtitle,
   items,
@@ -79,7 +81,10 @@ export const ContentRow: React.FC<ContentRowProps> = ({
       : 'flex-none w-[260px] sm:w-[300px] lg:w-[calc((100%-48px)/3.6)]';
 
   return (
-    <section className="group/row relative z-10 px-4 sm:px-[clamp(20px,4vw,56px)] pt-7 pb-4">
+    <section
+      data-row-key={rowKey}
+      className="group/row relative z-10 px-4 sm:px-[clamp(20px,4vw,56px)] pt-7 pb-4"
+    >
       <div className="flex items-end justify-between gap-4 mb-3.5">
         <div className="min-w-0">
           <h2 className="font-display text-[18px] sm:text-[20px] font-semibold tracking-[-0.015em] text-[#F4F1EA] leading-snug">

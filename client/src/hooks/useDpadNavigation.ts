@@ -57,11 +57,31 @@ export function useDpadNavigation({
       }
 
       if (activeRows.length === 0 || !focusedMovie) return;
-      let rIdx = activeRows.findIndex((r) =>
-        r.items.some((i) => i.id === focusedMovie.id)
-      );
+      const activeEl =
+        document.activeElement instanceof Element ? document.activeElement : null;
+      const activeRowKey = activeEl
+        ?.closest('[data-row-key]')
+        ?.getAttribute('data-row-key');
+      let rIdx = activeRowKey
+        ? activeRows.findIndex((r) => r.key === activeRowKey)
+        : -1;
+      if (rIdx < 0) {
+        rIdx = activeRows.findIndex((r) =>
+          r.items.some((i) => i.id === focusedMovie.id)
+        );
+      }
       if (rIdx < 0) rIdx = 0;
-      let cIdx = activeRows[rIdx].items.findIndex((i) => i.id === focusedMovie.id);
+
+      const activeCardIdAttr = activeEl
+        ?.closest('[data-movie-card-id]')
+        ?.getAttribute('data-movie-card-id');
+      const activeCardId = activeCardIdAttr
+        ? Number(activeCardIdAttr)
+        : focusedMovie.id;
+      let cIdx = activeRows[rIdx].items.findIndex((i) => i.id === activeCardId);
+      if (cIdx < 0) {
+        cIdx = activeRows[rIdx].items.findIndex((i) => i.id === focusedMovie.id);
+      }
       if (cIdx < 0) cIdx = 0;
 
       const next = computeNextDpadFocusIndex(
@@ -71,9 +91,21 @@ export function useDpadNavigation({
         dir
       );
       if (next) {
-        const targetMovie = activeRows[next.row]?.items[next.col];
+        const targetRow = activeRows[next.row];
+        const targetMovie = targetRow?.items[next.col];
         if (targetMovie) {
           onFocusMovie(targetMovie);
+          const targetEl =
+            document.querySelector<HTMLElement>(
+              `[data-row-key="${targetRow.key}"] [data-movie-card-id="${targetMovie.id}"]`
+            ) ??
+            document.querySelector<HTMLElement>(
+              `[data-movie-card-id="${targetMovie.id}"]`
+            );
+          if (targetEl && document.activeElement !== targetEl) {
+            targetEl.focus({ preventScroll: false });
+            targetEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          }
         }
       }
     },

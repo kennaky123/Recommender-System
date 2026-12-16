@@ -1907,3 +1907,18 @@ test('Stage 5 (Task 7.2b): whole-codebase audit enforces zero legacy Navy/D-DIN/
   assert.match(routerSrc, /<OnboardingModal\b/);
   assert.match(routerSrc, /<VidLinkPlayerModal\b/);
 });
+
+test('Stage 5 (Task 7.3 smoke fix): D-pad navigation resolves active row from DOM and syncs DOM focus/scroll onto CinemaMovieCard', () => {
+  const cardSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CinemaMovieCard.tsx'), 'utf-8');
+  const rowSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/ContentRow.tsx'), 'utf-8');
+  const homeSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/HomePage.tsx'), 'utf-8');
+  const dpadSrc = fs.readFileSync(path.join(CLIENT_SRC, 'hooks/useDpadNavigation.ts'), 'utf-8');
+
+  assert.match(cardSrc, /data-movie-card-id=\{movie\.id\}/);
+  assert.match(rowSrc, /data-row-key=\{rowKey\}/);
+  assert.match(homeSrc, /rowKey=\{row\.key\}/);
+  assert.match(dpadSrc, /closest\('\[data-row-key\]'\)/);
+  assert.match(dpadSrc, /data-movie-card-id=/);
+  assert.match(dpadSrc, /\.focus\(\{\s*preventScroll:\s*false\s*\}\)/);
+  assert.match(dpadSrc, /\.scrollIntoView\(\{\s*block:\s*'nearest',\s*inline:\s*'nearest'\s*\}\)/);
+});

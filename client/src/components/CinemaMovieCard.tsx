@@ -49,6 +49,7 @@ export const CinemaMovieCard: React.FC<CinemaMovieCardProps> = ({
     <div className={cn('group relative text-left', className)}>
       <button
         type="button"
+        data-movie-card-id={movie.id}
         onMouseEnter={() => onFocus?.(movie)}
         onFocus={() => onFocus?.(movie)}
         onClick={() => onSelect(movie)}

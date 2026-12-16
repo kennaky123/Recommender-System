@@ -157,6 +157,7 @@ export const HomePage: React.FC = () => {
       {activeRows.map((row) => (
         <ContentRow
           key={row.key}
+          rowKey={row.key}
           title={row.title}
           subtitle={row.subtitle}
           items={row.items}
