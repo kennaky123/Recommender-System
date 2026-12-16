@@ -226,7 +226,7 @@ export const HeroPreview: React.FC<HeroPreviewProps> = ({
                         setRatingOpen(false);
                       }}
                       aria-label={`Đánh giá ${star} sao`}
-                      className="p-1 cursor-pointer rounded-full transition-transform duration-150 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
+                      className="p-1 cursor-pointer rounded-full transition-transform duration-150 hover:scale-110 motion-reduce:transition-none motion-reduce:hover:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
                     >
                       <Star
                         size={16}

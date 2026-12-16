@@ -135,7 +135,7 @@ export const LoginPage: React.FC = () => {
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
                   aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#A3A6B1] hover:text-[#F4F1EA] transition-colors cursor-pointer"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#A3A6B1] hover:text-[#F4F1EA] transition-colors cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
                 >
                   {showPassword ? (
                     <EyeOff size={18} strokeWidth={1.75} />
@@ -165,16 +165,16 @@ export const LoginPage: React.FC = () => {
             <button
               type="button"
               onClick={fillDemo}
-              className="w-full text-center text-[12px] text-[#A3A6B1] hover:text-[#F4F1EA] transition-colors cursor-pointer py-1"
+              className="w-full text-center text-[12px] text-[#A3A6B1] hover:text-[#F4F1EA] transition-colors cursor-pointer py-1 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA] whitespace-nowrap"
             >
-              Dùng tài khoản demo để thử nghiệm
+              Dùng tài khoản demo
             </button>
 
             <div className="pt-4 border-t border-white/[0.08] flex items-center justify-between text-[13px] text-[#A3A6B1]">
               <span>Chưa có tài khoản?</span>
               <Link
                 to="/register"
-                className="font-medium text-[#F4F1EA] hover:underline"
+                className="font-medium text-[#F4F1EA] hover:underline rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
               >
                 Đăng ký ngay
               </Link>

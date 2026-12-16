@@ -56,7 +56,7 @@ export const CinemaMovieCard: React.FC<CinemaMovieCardProps> = ({
       >
         <div
           className={cn(
-            'relative w-full rounded-[8px] overflow-hidden bg-[#14151B] border border-white/[0.08] transition-[transform,border-color,box-shadow] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.03] group-hover:border-white/[0.22] group-hover:shadow-[0_20px_40px_-12px_rgba(0,0,0,0.85)] group-focus-within:ring-2 group-focus-within:ring-[#F4F1EA]',
+            'relative w-full rounded-[8px] overflow-hidden bg-[#14151B] border border-white/[0.08] transition-[transform,border-color,box-shadow] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 group-hover:border-white/[0.22] group-hover:shadow-[0_20px_40px_-12px_rgba(0,0,0,0.85)] group-focus-within:ring-2 group-focus-within:ring-[#F4F1EA]',
             variant === 'poster' ? 'aspect-[2/3]' : 'aspect-video',
             isFocused && 'ring-2 ring-[#F4F1EA] border-[#F4F1EA]'
           )}

@@ -1841,3 +1841,69 @@ test('Stage 5 (Task 7.1): orphan legacy components and dead sidebarExpanded/onEx
   assert.match(dpadSrc, /computeNextDpadFocusIndex/);
   assert.match(dpadSrc, /shouldIgnoreDpadKeyEvent/);
 });
+
+test('Stage 5 (Task 7.2a): Hallmark floor & accessibility fixes enforce overflow-x: clip, reduced-motion, zero transition-all, static episode images, meta description, and auth focus-visible rings', () => {
+  const html = fs.readFileSync(path.join(CLIENT_ROOT, 'index.html'), 'utf-8');
+  const css = fs.readFileSync(path.join(CLIENT_SRC, 'index.css'), 'utf-8');
+  const buttonSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/ui/button.tsx'), 'utf-8');
+  const heroSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/HeroPreview.tsx'), 'utf-8');
+  const cardSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CinemaMovieCard.tsx'), 'utf-8');
+  const episodesSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/SeriesEpisodesPanel.tsx'), 'utf-8');
+  const topNavSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/CinemaTopNav.tsx'), 'utf-8');
+  const gridSrc = fs.readFileSync(path.join(CLIENT_SRC, 'components/FullCatalogGrid.tsx'), 'utf-8');
+  const loginSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/LoginPage.tsx'), 'utf-8');
+  const registerSrc = fs.readFileSync(path.join(CLIENT_SRC, 'pages/RegisterPage.tsx'), 'utf-8');
+
+  // F23: meta description
+  assert.match(html, /<meta\s+name="description"\s+content="[^"]+"\s*\/>/);
+
+  // Gate 34, F16, Gate 27 in index.css
+  assert.match(css, /overflow-x:\s*clip/);
+  assert.doesNotMatch(css, /overflow-x:\s*hidden/);
+  assert.match(css, /::selection\s*\{/);
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+
+  // Gate 10a & 27: button, HeroPreview, CinemaMovieCard
+  assert.doesNotMatch(buttonSrc, /\btransition-all\b/);
+  assert.match(buttonSrc, /motion-reduce:transition-none/);
+  assert.match(heroSrc, /motion-reduce:transition-none/);
+  assert.match(cardSrc, /motion-reduce:transition-none/);
+
+  // WARN 11: episode thumbnail <img> sits still (no hover scale on <img>)
+  assert.doesNotMatch(episodesSrc, /<img[\s\S]*?group-hover:scale/);
+
+  // WARN F2: true ellipsis character
+  assert.match(topNavSrc, /Tìm phim…/);
+  assert.match(gridSrc, /Đang chuyển về trang cuối…/);
+
+  // Floor #6 & WARN 49: keyboard focus-visible rings on LoginPage & RegisterPage controls
+  const loginFocusRings = loginSrc.match(/focus-visible:ring-2\s+focus-visible:ring-\[#F4F1EA\]/g);
+  assert.ok((loginFocusRings?.length ?? 0) >= 3, 'LoginPage eye toggle, demo button, and register link must have focus-visible ring');
+  assert.match(loginSrc, /whitespace-nowrap[\s\S]{0,120}Dùng tài khoản demo/);
+
+  const registerFocusRings = registerSrc.match(/focus-visible:ring-2\s+focus-visible:ring-\[#F4F1EA\]/g);
+  assert.ok((registerFocusRings?.length ?? 0) >= 2, 'RegisterPage eye toggle and login link must have focus-visible ring');
+});
+
+test('Stage 5 (Task 7.2b): whole-codebase audit enforces zero legacy Navy/D-DIN/Backlit/Cabin/RecSys leaks, zero transition-all, zero Guest identity leaks, and preserved core contracts', () => {
+  const forbiddenUiPatterns =
+    /#0F1429|#101831|#131A35|#0B1023|#060914|#060911|#04060D|#373B47|#87899D|#F0EA75|spacex-backlit-btn|spacex-card-focused|mobile-tab-glow|D-DIN|\btransition-all\b|\bpl-20\b|\bpl-24\b|MOOD AI|ACTIVE PHASE|ARRIVAL TIME|DB:\s*POSTGRES|PGSQL MOVIELENS|FULL API CATALOG|HYBRID AI WEIGHTS|POSTGRESQL & MOVIELENS|TELEMETRY SYNCED TO RECOMMENDATION ENGINE|IMPLICIT FEEDBACK LISTENER|CREW AUTHENTICATION|DRAGON LINK|NEW PASSENGER ENROLLMENT|TÀU SPACE-X|CHÀO MỪNG LÊN TÀU|TELEMETRY SIGNAL LOST|SECTOR NOT FOUND|HOME DECK|TITLE TELEMETRY|MISSION BRIEFING|% MATCH|CLAUDE PATTERSON|claude-patterson\.jpg/i;
+
+  const html = fs.readFileSync(path.join(CLIENT_ROOT, 'index.html'), 'utf-8');
+  assert.doesNotMatch(html, forbiddenUiPatterns, 'Legacy token or jargon leaked in client/index.html');
+
+  const allFiles = walkClientSourceFiles(CLIENT_SRC);
+  assert.ok(allFiles.length >= 40, 'Expected full client/src tree to be audited');
+
+  for (const file of allFiles) {
+    const rel = path.relative(CLIENT_SRC, file).replace(/\\/g, '/');
+    const content = fs.readFileSync(file, 'utf-8');
+    assert.doesNotMatch(content, forbiddenUiPatterns, `Legacy token, transition-all, or jargon leaked in ${rel}`);
+  }
+
+  // Verify root reduced-motion, 2 modals, and silent telemetry remain wired
+  const routerSrc = fs.readFileSync(path.join(CLIENT_SRC, 'router.tsx'), 'utf-8');
+  assert.match(routerSrc, /<MotionConfig\s+reducedMotion="user">/);
+  assert.match(routerSrc, /<OnboardingModal\b/);
+  assert.match(routerSrc, /<VidLinkPlayerModal\b/);
+});

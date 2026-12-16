@@ -113,7 +113,7 @@ export const SeriesEpisodesPanel: React.FC<SeriesEpisodesPanelProps> = ({
                     src={resolveCinemaImage(ep.backdropUrl || movie.backdropUrl)}
                     alt={ep.title}
                     onError={(e) => applyImageFallbackOnce(e.currentTarget)}
-                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    className="w-full h-full object-cover object-[50%_20%]"
                   />
                   <div
                     aria-hidden="true"

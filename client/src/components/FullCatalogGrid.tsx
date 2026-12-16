@@ -275,7 +275,7 @@ export const FullCatalogGrid: React.FC<FullCatalogGridProps> = ({
         <div className="rounded-[12px] border border-white/[0.08] bg-[#0D0E12] p-6 max-w-lg space-y-3">
           <div>
             <p className="font-display text-[16px] font-semibold text-[#F4F1EA]">
-              Đang chuyển về trang cuối...
+              Đang chuyển về trang cuối…
             </p>
             <p className="text-[13px] text-[#A3A6B1] mt-1">
               Số trang yêu cầu vượt quá tổng số trang hiện có.

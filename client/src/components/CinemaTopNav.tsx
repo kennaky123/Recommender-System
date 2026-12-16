@@ -170,7 +170,7 @@ export const CinemaTopNav: React.FC<CinemaTopNavProps> = ({
             className="hidden md:inline-flex rounded-full border border-white/[0.08] bg-white/[0.04] hover:border-white/[0.22] hover:bg-white/[0.08] h-9 px-3.5 items-center gap-2.5 text-[13px] text-[#A3A6B1] hover:text-[#F4F1EA] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4F1EA]"
           >
             <Search size={14} className="shrink-0" />
-            <span>Tìm phim...</span>
+            <span>Tìm phim…</span>
             <kbd className="text-[11px] font-medium text-[#6A6D78] border border-white/[0.1] rounded px-1.5 py-0.5 leading-none">
               ⌘K
             </kbd>
