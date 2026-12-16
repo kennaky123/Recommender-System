@@ -1915,10 +1915,29 @@ test('Stage 5 (Task 7.3 smoke fix): D-pad navigation resolves active row from DO
   const dpadSrc = fs.readFileSync(path.join(CLIENT_SRC, 'hooks/useDpadNavigation.ts'), 'utf-8');
 
   assert.match(cardSrc, /data-movie-card-id=\{movie\.id\}/);
+  assert.match(cardSrc, /scroll-mt-20/);
   assert.match(rowSrc, /data-row-key=\{rowKey\}/);
   assert.match(homeSrc, /rowKey=\{row\.key\}/);
   assert.match(dpadSrc, /closest\('\[data-row-key\]'\)/);
-  assert.match(dpadSrc, /data-movie-card-id=/);
-  assert.match(dpadSrc, /\.focus\(\{\s*preventScroll:\s*false\s*\}\)/);
+  assert.match(dpadSrc, /hasHomeGrid/);
+  assert.match(dpadSrc, /\[data-row-key="\$\{targetRow\.key\}"\] \[data-movie-card-id="\$\{targetMovie\.id\}"\]/);
+  assert.doesNotMatch(dpadSrc, /\?\?\s*document\.querySelector<HTMLElement>\(\s*`\[data-movie-card-id=/);
+  assert.match(dpadSrc, /\.focus\(\{\s*preventScroll:\s*true\s*\}\)/);
   assert.match(dpadSrc, /\.scrollIntoView\(\{\s*block:\s*'nearest',\s*inline:\s*'nearest'\s*\}\)/);
+});
+
+test('Final review fix: shouldIgnoreDpadKeyEvent ignores arrow keys outside Home grid while preserving Escape', async () => {
+  const modUrl = pathToFileURL(path.join(CLIENT_SRC, 'lib/keyboardShortcuts.ts')).href;
+  const ks = (await import(modUrl)) as {
+    shouldIgnoreDpadKeyEvent: (ev: {
+      key: string;
+      target: unknown;
+      hasHomeGrid?: boolean;
+    }) => boolean;
+  };
+
+  assert.equal(ks.shouldIgnoreDpadKeyEvent({ key: 'ArrowDown', target: null, hasHomeGrid: false }), true);
+  assert.equal(ks.shouldIgnoreDpadKeyEvent({ key: 'ArrowRight', target: null, hasHomeGrid: false }), true);
+  assert.equal(ks.shouldIgnoreDpadKeyEvent({ key: 'ArrowDown', target: null, hasHomeGrid: true }), false);
+  assert.equal(ks.shouldIgnoreDpadKeyEvent({ key: 'Escape', target: null, hasHomeGrid: false }), false);
 });

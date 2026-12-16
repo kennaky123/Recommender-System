@@ -53,7 +53,7 @@ export const CinemaMovieCard: React.FC<CinemaMovieCardProps> = ({
         onMouseEnter={() => onFocus?.(movie)}
         onFocus={() => onFocus?.(movie)}
         onClick={() => onSelect(movie)}
-        className="block w-full text-left cursor-pointer focus-visible:outline-none"
+        className="block w-full text-left cursor-pointer scroll-mt-20 focus-visible:outline-none"
       >
         <div
           className={cn(

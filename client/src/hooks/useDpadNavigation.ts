@@ -57,6 +57,7 @@ export function useDpadNavigation({
       }
 
       if (activeRows.length === 0 || !focusedMovie) return;
+      if (!document.querySelector('[data-row-key]')) return;
       const activeEl =
         document.activeElement instanceof Element ? document.activeElement : null;
       const activeRowKey = activeEl
@@ -95,15 +96,11 @@ export function useDpadNavigation({
         const targetMovie = targetRow?.items[next.col];
         if (targetMovie) {
           onFocusMovie(targetMovie);
-          const targetEl =
-            document.querySelector<HTMLElement>(
-              `[data-row-key="${targetRow.key}"] [data-movie-card-id="${targetMovie.id}"]`
-            ) ??
-            document.querySelector<HTMLElement>(
-              `[data-movie-card-id="${targetMovie.id}"]`
-            );
+          const targetEl = document.querySelector<HTMLElement>(
+            `[data-row-key="${targetRow.key}"] [data-movie-card-id="${targetMovie.id}"]`
+          );
           if (targetEl && document.activeElement !== targetEl) {
-            targetEl.focus({ preventScroll: false });
+            targetEl.focus({ preventScroll: true });
             targetEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           }
         }
@@ -131,6 +128,7 @@ export function useDpadNavigation({
       const hasOpenDialog = Boolean(
         document.querySelector('[role="dialog"][data-state="open"]')
       );
+      const hasHomeGrid = Boolean(document.querySelector('[data-row-key]'));
       if (
         shouldIgnoreDpadKeyEvent({
           key: e.key,
@@ -143,6 +141,7 @@ export function useDpadNavigation({
           hasOpenMenu,
           hasOpenDialog,
           isPlayerOpen,
+          hasHomeGrid,
         })
       ) {
         return;

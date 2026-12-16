@@ -119,6 +119,7 @@ export interface DpadKeyEventLike {
   hasOpenMenu?: boolean;
   hasOpenDialog?: boolean;
   isPlayerOpen?: boolean;
+  hasHomeGrid?: boolean;
 }
 
 const DPAD_ARROW_KEYS = new Set([
@@ -141,6 +142,9 @@ export function shouldIgnoreDpadKeyEvent(event: DpadKeyEventLike): boolean {
   }
 
   if (DPAD_ARROW_KEYS.has(event.key)) {
+    if (event.hasHomeGrid === false) {
+      return true;
+    }
     if (event.metaKey || event.ctrlKey || event.altKey) {
       return true;
     }
