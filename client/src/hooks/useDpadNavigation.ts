@@ -12,11 +12,9 @@ interface UseDpadNavigationParams {
   activeCategory: NavCategory;
   activeRows: VodRowConfig[];
   focusedMovie: RecommendedMovie | null;
-  sidebarExpanded?: boolean;
   isPlayerOpen: boolean;
   isSeriesOpen: boolean;
   onFocusMovie: (movie: RecommendedMovie) => void;
-  onExpandSidebar?: (expanded: boolean) => void;
   onClosePlayer: () => void;
   onCloseSeries: () => void;
   onResetToHome: () => void;

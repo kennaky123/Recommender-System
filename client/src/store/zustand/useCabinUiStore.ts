@@ -9,12 +9,10 @@ export interface PlayerModalState {
 }
 
 interface CabinUiState {
-  sidebarExpanded: boolean;
   focusedMovie: RecommendedMovie | null;
   actionsVisible: boolean;
   playerState: PlayerModalState | null;
   toast: string | null;
-  setSidebarExpanded: (expanded: boolean) => void;
   setFocusedMovie: (
     movie:
       | RecommendedMovie
@@ -34,13 +32,11 @@ let toastTimer: number | undefined;
  * Zustand store managing high-frequency ephemeral Cabin UI/HUD state.
  */
 export const useCabinUiStore = create<CabinUiState>((set) => ({
-  sidebarExpanded: false,
   focusedMovie: null,
   actionsVisible: true,
   playerState: null,
   toast: null,
 
-  setSidebarExpanded: (expanded) => set({ sidebarExpanded: expanded }),
   setFocusedMovie: (movieOrUpdater) =>
     set((s) => ({
       focusedMovie:

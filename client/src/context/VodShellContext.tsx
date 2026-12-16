@@ -46,8 +46,6 @@ interface VodShellContextValue {
   toast: string | null;
   activeMood: MoodTag;
   setActiveMood: (mood: MoodTag) => void;
-  sidebarExpanded: boolean;
-  setSidebarExpanded: (expanded: boolean) => void;
   selectedDevice: PlaybackDevice;
   setSelectedDevice: (device: PlaybackDevice) => void;
   playerState: PlayerModalState | null;
@@ -115,8 +113,6 @@ export const VodShellProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   // Zustand Cabin UI state
-  const sidebarExpanded = useCabinUiStore((s) => s.sidebarExpanded);
-  const setSidebarExpanded = useCabinUiStore((s) => s.setSidebarExpanded);
   const playerState = useCabinUiStore((s) => s.playerState);
   const openPlayer = useCabinUiStore((s) => s.openPlayer);
   const closePlayer = useCabinUiStore((s) => s.closePlayer);
@@ -294,8 +290,6 @@ export const VodShellProvider: React.FC<{ children: React.ReactNode }> = ({
     toast,
     activeMood,
     setActiveMood,
-    sidebarExpanded,
-    setSidebarExpanded,
     selectedDevice,
     setSelectedDevice,
     playerState,

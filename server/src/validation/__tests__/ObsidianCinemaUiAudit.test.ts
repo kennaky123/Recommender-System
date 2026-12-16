@@ -1789,3 +1789,55 @@ test('Stage 4 (Final Fix Pass): MyListPage auth/feed loading & error guards, Onb
     'Debounce effect must not depend on incomingFilters'
   );
 });
+
+function walkClientSourceFiles(dir: string, extensions = /\.(ts|tsx|css)$/): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkClientSourceFiles(full, extensions));
+    } else if (extensions.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+test('Stage 5 (Task 7.1): orphan legacy components and dead sidebarExpanded/onExpandSidebar wiring are completely removed', () => {
+  for (const orphan of [
+    'components/LeftSidebar.tsx',
+    'components/TelemetryHeader.tsx',
+    'components/SearchOverlay.tsx',
+    'components/ProviderLogo.tsx',
+  ]) {
+    assert.equal(
+      fs.existsSync(path.join(CLIENT_SRC, orphan)),
+      false,
+      `Orphan legacy file still exists: ${orphan}`
+    );
+  }
+
+  const forbiddenDeadSymbols =
+    /\b(LeftSidebar|TelemetryHeader|SearchOverlay|ProviderLogo|sidebarExpanded|setSidebarExpanded|onExpandSidebar)\b/;
+
+  for (const file of walkClientSourceFiles(CLIENT_SRC, /\.(ts|tsx)$/)) {
+    const rel = path.relative(CLIENT_SRC, file).replace(/\\/g, '/');
+    const src = fs.readFileSync(file, 'utf-8');
+    assert.doesNotMatch(
+      src,
+      forbiddenDeadSymbols,
+      `Dead legacy component or sidebar state symbol found in ${rel}`
+    );
+  }
+
+  // Verify surviving store/context/D-pad contracts stay intact
+  const storeSrc = fs.readFileSync(path.join(CLIENT_SRC, 'store/zustand/useCabinUiStore.ts'), 'utf-8');
+  assert.match(storeSrc, /\bfocusedMovie\b/);
+  assert.match(storeSrc, /\bactionsVisible\b/);
+  assert.match(storeSrc, /\bplayerState\b/);
+  assert.match(storeSrc, /\bshowToast\b/);
+
+  const dpadSrc = fs.readFileSync(path.join(CLIENT_SRC, 'hooks/useDpadNavigation.ts'), 'utf-8');
+  assert.match(dpadSrc, /computeNextDpadFocusIndex/);
+  assert.match(dpadSrc, /shouldIgnoreDpadKeyEvent/);
+});
